@@ -2454,6 +2454,32 @@ pad=$(python3 -c "print(chr(121) * 9000)") || probe_fail "cannot size the probe 
 printf "%s\n" "# probe costly line" "$pad" >> "$probe/CLAUDE.md" || probe_fail "cannot dirty CLAUDE.md"
 out=$(run_static_lane) || probe_fail "lane failed a net-negative knowledge diff"
 echo "$out" | grep -q "tokens (-" || probe_fail "cost line never showed the deletion credit"
+(cd "$probe" && git checkout -- CLAUDE.md >/dev/null 2>&1) || probe_fail "cannot restore CLAUDE.md"
+(cd "$probe" && bd remember "The probe memory sentence about harness reflector provenance repeats only in its own audit row for the static lane" --key "probe-static-memory" >/dev/null 2>&1) || probe_fail "cannot remember the probe static memory"
+tries=0
+while ! (cd "$probe" && bd recall probe-static-memory >/dev/null 2>&1); do tries=$((tries + 1)); [ "$tries" -ge 60 ] && probe_fail "probe static memory never landed"; sleep 0.5; done
+python3 - "$probe/harness/learning.jsonl" <<PYEOF || probe_fail "cannot plant the kept memory lesson row"
+import json, sys
+row = {"evidence": "probe", "kind": "lesson", "outcome": "kept", "target": "probe-static-memory", "text": "The probe memory sentence about harness reflector provenance repeats only in its own audit row for the static lane", "tier": "memory", "ts": "2026-01-01T00:00:00Z"}
+with open(sys.argv[1], "a") as handle:
+    handle.write(json.dumps(row, sort_keys=True) + "\n")
+PYEOF
+out=$(run_static_lane) || probe_fail "lane failed a kept memory lesson row"
+echo "$out" | grep -q "cost and duplicates clean" || probe_fail "lane never passed the kept memory lesson row"
+python3 - "$probe/harness/learning.jsonl" <<PYEOF || probe_fail "cannot flip the lesson row to dropped"
+import json, sys
+path = sys.argv[1]
+rows = [json.loads(line) for line in open(path) if line.strip() and not line.startswith("#")]
+for row in rows:
+    if row.get("target") == "probe-static-memory":
+        row["outcome"] = "dropped"
+with open(path, "w") as handle:
+    for row in rows:
+        handle.write(json.dumps(row, sort_keys=True) + "\n")
+PYEOF
+out=$(run_static_lane) && probe_fail "lane passed a dropped memory lesson row" || true
+echo "$out" | grep -q "duplicate facts" || probe_fail "failure never said duplicate on the dropped row"
+echo "$out" | grep -q "probe memory sentence about harness reflector provenance" || probe_fail "failure never named the dropped row sentence"
 '
 
 # Eval runner in one copy: two runs prove lines, worktree, append, pin; then one spaced name, missing dir fails, empty suite skips.

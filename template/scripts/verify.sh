@@ -544,7 +544,7 @@ if memo_note:
 # the rest stays with the librarian. Memories have no HEAD version, so both
 # sides read them live: a file sentence matching a memory still counts, and
 # only a sentence already duplicated at HEAD stays silent.
-base_entries, base_note = kl.duplicate_base_texts()
+base_entries, base_note = kl.duplicate_base_texts({name[7:] for name, _ in texts if name.startswith("memory:")})
 if base_note:
     print(base_note, end="")
 base_entries.extend((name, text) for name, text in texts if name.startswith("memory:"))

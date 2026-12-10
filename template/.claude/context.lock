@@ -16,7 +16,7 @@
     "scripts/opencode-agents.py": "b857d6ca8e163421",
     "scripts/reflect.sh": "8189da96fb886d90",
     "scripts/review.sh": "292618fa5324f976",
-    "scripts/verify.sh": "f6aa94181e2af85f"
+    "scripts/verify.sh": "950abcd5dd1c382c"
   },
   ".claude/skills/agentic-review/SKILL.md": {
     ".claude/agents/reviewer-correctness.md": "3c1250aa822d14fd",
@@ -41,7 +41,7 @@
     "scripts/agent.py": "111f4cb4658cc87c",
     "scripts/brief.sh": "fd3f7c1625d25fe7",
     "scripts/review.sh": "292618fa5324f976",
-    "scripts/verify.sh": "f6aa94181e2af85f",
+    "scripts/verify.sh": "950abcd5dd1c382c",
     "scripts/wrap-up.sh": "981e3377c46cebf7"
   },
   ".claude/skills/workflow/SKILL.md": {

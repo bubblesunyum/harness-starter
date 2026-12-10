@@ -302,10 +302,15 @@ def cost_base(parts):
     return base
 
 
-def learning_vals(lines):
+def learning_vals(lines, mem_keys=None):
     # Every text/note value in jsonl lines, skipping blanks, comments and
     # broken rows. Shared by both corpus scans so the two read memories the
-    # same way.
+    # same way. A kept memory lesson row restates its bd memory verbatim:
+    # the bd memory is the one carrier, the row is the audit trail, so the
+    # row text is skipped when its target is a live memory — restating it
+    # would fail every kept memory lesson as an introduced duplicate.
+    # Note values still yield: lesson rows carry none, harmless either way.
+    # mem_keys None (other callers) skips nothing.
     for line in lines:
         line = line.strip()
         if not line or line.startswith("#"):
@@ -313,6 +318,16 @@ def learning_vals(lines):
         try:
             row = json.loads(line)
         except ValueError:
+            continue
+        if (mem_keys is not None
+                and row.get("kind") == "lesson"
+                and row.get("tier") == "memory"
+                and row.get("outcome") == "kept"
+                and isinstance(row.get("target"), str)
+                and row.get("target") in mem_keys):
+            val = row.get("note")
+            if isinstance(val, str) and val.strip():
+                yield val
             continue
         for key in ("text", "note"):
             val = row.get(key)
@@ -370,6 +385,22 @@ def find_introduced_duplicates(texts, base_entries, changed_keys):
 def duplicate_texts():
     # (texts, note): every knowledge-layer text with its display name, one
     # real file once. The note is empty unless memories were unreadable.
+    # Memories load first so their keys filter kept lesson rows below: the
+    # row restates the memory, and only the memory carries the sentence.
+    memo_note = ""
+    mem_keys = set()
+    try:
+        mem_out = subprocess.run(["bd", "memories", "--json"],
+                                 capture_output=True, text=True,
+                                 errors="replace", timeout=30)
+        mem = json.loads(mem_out.stdout or "{}")
+        if isinstance(mem, dict):
+            for key in sorted(mem):
+                if isinstance(mem[key], str) and mem[key].strip():
+                    mem_keys.add(str(key))
+    except Exception:
+        memo_note = "  knowledge static: memories unreadable — files only\n"
+        mem = {}
     texts = []
     seen = set()
     for doc in iter_layer_paths():
@@ -388,22 +419,15 @@ def duplicate_texts():
         try:
             with open(base + "harness/learning.jsonl",
                       encoding="utf-8", errors="replace") as handle:
-                for val in learning_vals(handle):
+                for val in learning_vals(handle, mem_keys):
                     texts.append((base + "harness/learning.jsonl", val))
         except OSError:
             pass
-    memo_note = ""
-    try:
-        mem_out = subprocess.run(["bd", "memories", "--json"],
-                                 capture_output=True, text=True,
-                                 errors="replace", timeout=30)
-        mem = json.loads(mem_out.stdout or "{}")
-        if isinstance(mem, dict):
-            for key in sorted(mem):
-                if isinstance(mem[key], str) and mem[key].strip():
-                    texts.append(("memory:" + str(key), mem[key]))
-    except Exception:
-        memo_note = "  knowledge static: memories unreadable — files only\n"
+    if not memo_note:
+        for key in sorted(mem_keys):
+            val = mem.get(key)
+            if isinstance(val, str) and val.strip():
+                texts.append(("memory:" + str(key), val))
     return texts, memo_note
 
 
@@ -421,12 +445,15 @@ def is_skill_or_agent_doc(cand):
     return False
 
 
-def duplicate_base_texts():
+def duplicate_base_texts(mem_keys=None):
     # (texts, note): the HEAD-side corpus for the sentence-level duplicate
     # check — the same in-scope files duplicate_texts scans, read at HEAD. A
     # missing blob (added or deleted since) reads as absent, never an error;
     # the note stays empty unless the blob listing itself failed, leaving the
     # base to the worktree files read at HEAD.
+    # mem_keys are the live memory keys: a kept memory lesson row at HEAD is
+    # provenance for the live memory verify.sh appends to both sides, so its
+    # text skips here too — memories have no HEAD version of their own.
     texts = []
     for doc in iter_layer_paths():
         text = read_base(doc)
@@ -436,7 +463,7 @@ def duplicate_base_texts():
         text = read_base(base + "harness/learning.jsonl")
         if not text:
             continue
-        for val in learning_vals(text.split("\n")):
+        for val in learning_vals(text.split("\n"), mem_keys):
             texts.append((base + "harness/learning.jsonl", val))
     rows = head_tree()
     if rows is None:
