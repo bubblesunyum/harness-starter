@@ -6,12 +6,13 @@
 # file per close; the close removes only its own live file.
 #
 # Sourced (provides journal_session_id, journal_event, journal_close,
-# journal_finding, journal_lesson, journal_orphan) or executed:
+# journal_finding, journal_lesson, journal_reflect_handled, journal_orphan) or executed:
 #
 #   lib/journal.sh session-id
 #   lib/journal.sh event <kind> <detail...>
 #   lib/journal.sh finding --category <slug> --reviewer <role> --bead <id> --outcome accepted|rejected [--note <line>]
 #   lib/journal.sh lesson --tier <tier> --target <target> --text <line> --evidence <bead|commit|finding> --outcome kept|dropped|unreviewed|failed [--why <line>]
+#   lib/journal.sh reflect-handled --packet <rel> --bead <id> [--why <line>]
 #   lib/journal.sh close
 #   lib/journal.sh orphan
 #
@@ -240,6 +241,50 @@ PYEOF
   }
 }
 
+# One deferred reflect the session ran at start, appended to
+# harness/learning.jsonl. Packet is the deferred packet path as logged, bead
+# the close it came from, why what happened when it ran. Mirrors
+# journal_lesson: loud on failure, silent on success.
+journal_reflect_handled() {
+  local packet bead why now log proj
+  packet=""; bead=""; why=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --packet) [ $# -ge 2 ] || { echo "journal: --packet needs a value" >&2; return 1; }; packet="$2"; shift 2;;
+      --bead) [ $# -ge 2 ] || { echo "journal: --bead needs a value" >&2; return 1; }; bead="$2"; shift 2;;
+      --why) [ $# -ge 2 ] || { echo "journal: --why needs a value" >&2; return 1; }; why="$2"; shift 2;;
+      --) shift; break;;
+      *) echo "journal: unknown reflect-handled arg $1" >&2; return 1;;
+    esac
+  done
+  packet="$(printf '%s' "$packet" | awk '{$1=$1}1')" || packet=""
+  bead="$(printf '%s' "$bead" | awk '{$1=$1}1')" || bead=""
+  [ -n "$packet" ] || { echo "journal: reflect-handled needs --packet" >&2; return 1; }
+  [ -n "$bead" ] || { echo "journal: reflect-handled needs --bead" >&2; return 1; }
+  command -v python3 >/dev/null 2>&1 || {
+    echo "journal: python3 is needed for the handled log" >&2; return 1
+  }
+  proj="$(journal_project)" || return 1
+  if [ ! -d "$proj/harness" ]; then
+    echo "journal: no harness/ in $proj — skipping the handled log" >&2; return 1
+  fi
+  log="$proj/harness/learning.jsonl"
+  now="$(journal_now)"
+  python3 - "$packet" "$bead" "$why" "$now" "$log" <<'PYEOF' || {
+import json
+import sys
+packet, bead, why, now, path = sys.argv[1:6]
+entry = {"kind": "reflect-handled", "packet": " ".join(packet.split()),
+         "bead": " ".join(bead.split()), "ts": now}
+if why.strip():
+    entry["why"] = " ".join(why.split())
+with open(path, "a") as handle:
+    handle.write(json.dumps(entry, sort_keys=True) + "\n")
+PYEOF
+    echo "journal: cannot append to $log" >&2; return 1
+  }
+}
+
 # How long ago a journal mtime was, in the board's words. Empty when the
 # clock cannot say — the caller then prints the line without an age.
 journal_age() {
@@ -293,9 +338,10 @@ journal_main() {
     event) shift; journal_event "$@";;
     finding) shift; journal_finding "$@";;
     lesson) shift; journal_lesson "$@";;
+    reflect-handled) shift; journal_reflect_handled "$@";;
     close) shift; journal_close;;
     orphan) journal_orphan;;
-    *) echo "usage: journal.sh {session-id|event <kind> <detail...>|finding --category ...|lesson --tier ...|close|orphan}" >&2; return 2;;
+    *) echo "usage: journal.sh {session-id|event <kind> <detail...>|finding --category ...|lesson --tier ...|reflect-handled --packet ...|close|orphan}" >&2; return 2;;
   esac
 }
 

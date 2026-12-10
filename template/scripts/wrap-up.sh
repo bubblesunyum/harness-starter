@@ -18,8 +18,9 @@
 # Reflect defers by default (stage 0 below): the packet is built with
 # --packet-only and copied under .tmp/ as reflect-<ts>-<pid>.md; the
 # reflect-deferred row lands in harness/learning.jsonl after the gate passes
-# (stage 3b), so a failed gate leaves no row and a clean tree — for the next
-# session to run the reflector on and keep with --candidates-file/--keep-lesson.
+# (stage 3b), so a failed gate leaves no row and a clean tree — the next
+# session runs scripts/harness reflect --packet <packet> at session start
+# (flagged by the brief) and logs journal.sh reflect-handled when done.
 # Pass --reflect-now for the explicit full run (packet plus the reflector on
 # the pinned model, zero candidates normal). --candidates-file reuses a
 # reviewed list so --keep-lesson keeps what the session saw instead of a
@@ -493,7 +494,7 @@ with open(path, "a") as handle:
 PYEOF
   then
     journal_event "reflect" "deferred packet $DEFER_REL" || true
-    echo "wrap-up: reflect deferred — packet $DEFER_REL (next session: run the reflector on it, then keep with --candidates-file/--keep-lesson)"
+    echo "wrap-up: reflect deferred — packet $DEFER_REL (next session: scripts/harness reflect --packet $DEFER_REL, then journal.sh reflect-handled --packet $DEFER_REL --bead $DEFER_BEAD)"
   else
     echo "wrap-up: warning: cannot log the deferred packet — continuing" >&2
   fi

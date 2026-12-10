@@ -1103,6 +1103,73 @@ assert keep and keep[-1].get("outcome") == "kept", keep
 PYEOF
 '
 
+# A deferred reflect waits at session start: one learning.jsonl row naming a
+# packet under .tmp/ puts a reflect pending line in the brief, a missing
+# packet file keeps the line with the handled log named, and journal.sh
+# reflect-handled clears it. Same fixture shape as the consolidation probe.
+probe_step --when "template/scripts/brief.sh template/scripts/lib/journal.sh" "brief flags a pending deferred reflect" bash -c '
+PROBE_SCENARIO="brief flags a pending deferred reflect"
+golden_probe || probe_fail "no golden fixture"
+top="$PWD"
+root="$(probe_shared_root "$probe")" || probe_fail "finder cannot resolve the harness"
+HARNESS_HOME="$top" "$probe/scripts/harness" link >/dev/null 2>&1 || probe_fail "cannot link the probe install"
+(cd "$probe" && git add -A >/dev/null 2>&1 && git -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit --no-verify -qm init) || probe_fail "probe init commit failed"
+mkdir -p "$probe/.tmp" || probe_fail "cannot make probe tmp"
+printf "%s\n" "deferred packet contents" > "$probe/.tmp/reflect-probe-1.md" || probe_fail "cannot plant the deferred packet"
+python3 - "$probe/harness/learning.jsonl" <<PYEOF || probe_fail "cannot plant the deferred row"
+import json
+import sys
+path = sys.argv[1]
+entry = {"bead": "probe-bead-1", "head": "abc123", "kind": "reflect-deferred", "packet": ".tmp/reflect-probe-1.md", "start": "none", "ts": "2026-11-01T00:00:00Z"}
+with open(path, "a") as handle:
+    handle.write(json.dumps(entry, sort_keys=True) + "\n")
+PYEOF
+out=$(HARNESS_PROJECT="$probe" HARNESS_ROOT="$root" bash "$root/scripts/brief.sh" 2>&1) || probe_fail "brief failed"
+echo "$out" | grep -q "reflect pending:" || probe_fail "brief never flagged the pending deferred reflect"
+echo "$out" | grep -qF ".tmp/reflect-probe-1.md" || probe_fail "brief never named the deferred packet"
+rm "$probe/.tmp/reflect-probe-1.md" || probe_fail "cannot remove the packet file"
+out=$(HARNESS_PROJECT="$probe" HARNESS_ROOT="$root" bash "$root/scripts/brief.sh" 2>&1) || probe_fail "brief failed after the packet file went missing"
+echo "$out" | grep -q "reflect pending:" || probe_fail "brief went silent after the packet file went missing"
+echo "$out" | grep -q "reflect-handled" || probe_fail "gone packet line never named the handled log"
+echo "$out" | grep -q -- "--bead" || probe_fail "gone packet line never named the bead flag"
+HARNESS_SESSION_ID=probe-reflect HARNESS_PROJECT="$probe" HARNESS_ROOT="$root" bash "$root/scripts/lib/journal.sh" reflect-handled --packet "$probe/.tmp/reflect-probe-1.md" --bead "probe-bead-1" --why "ran   it   well" || probe_fail "reflect-handled failed"
+python3 - "$probe/harness/learning.jsonl" "$probe/.tmp/reflect-probe-1.md" <<PYEOF || probe_fail "handled row missing or why not collapsed"
+import json
+import sys
+rows = [json.loads(l) for l in open(sys.argv[1]) if l.strip() and not l.startswith("#")]
+hand = [r for r in rows if r.get("kind") == "reflect-handled"]
+assert len(hand) == 1, hand
+assert hand[0].get("packet") == sys.argv[2], hand
+assert hand[0].get("why") == "ran it well", hand
+PYEOF
+out=$(HARNESS_PROJECT="$probe" HARNESS_ROOT="$root" bash "$root/scripts/brief.sh" 2>&1) || probe_fail "brief failed after reflect-handled"
+if echo "$out" | grep -q "reflect pending:"; then probe_fail "brief still flags a handled deferred reflect"; fi
+before=$(grep -c "reflect-handled" "$probe/harness/learning.jsonl" || true)
+if HARNESS_PROJECT="$probe" HARNESS_ROOT="$root" bash "$root/scripts/lib/journal.sh" reflect-handled --packet "   " --bead "probe-bead-1" 2>/dev/null; then probe_fail "reflect-handled passed a blank packet path"; fi
+after=$(grep -c "reflect-handled" "$probe/harness/learning.jsonl" || true)
+[ "$before" = "$after" ] || probe_fail "blank packet path appended a handled row"
+'
+
+# A deferred packet runs the reflector without rebuilding: --packet names the
+# file verbatim on the PACKET line and reaches the native reflector under
+# opencode, while a missing file fails loud naming it.
+probe_step --when "template/scripts/reflect.sh template/scripts/lib/journal.sh template/scripts/harness" "reflect runs on a deferred packet" bash -c '
+PROBE_SCENARIO="reflect runs on a deferred packet"
+golden_probe || probe_fail "no golden fixture"
+top="$PWD"
+root="$(probe_shared_root "$probe")" || probe_fail "finder cannot resolve the harness"
+HARNESS_HOME="$top" "$probe/scripts/harness" link >/dev/null 2>&1 || probe_fail "cannot link the probe install"
+(cd "$probe" && git add -A >/dev/null 2>&1 && git -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit --no-verify -qm init) || probe_fail "probe init commit failed"
+printf "%s\n" "deferred packet contents for probe" > "$probe/deferred-probe.md" || probe_fail "cannot plant the deferred packet"
+out=$(cd "$probe" && HARNESS_PROJECT="$probe" HARNESS_ROOT="$root" OPENCODE_SESSION_ID=probe-deferred bash "$root/scripts/reflect.sh" --packet "$probe/deferred-probe.md" 2>&1) || probe_fail "reflect on a deferred packet failed"
+echo "$out" | grep -qF "PACKET $probe/deferred-probe.md" || probe_fail "reflect never named the given packet file"
+echo "$out" | grep -q "REFLECTOR_NATIVE" || probe_fail "deferred packet run never reached the native reflector"
+if out=$(cd "$probe" && HARNESS_PROJECT="$probe" HARNESS_ROOT="$root" bash "$root/scripts/reflect.sh" --packet "$probe/no-such-packet.md" 2>&1); then probe_fail "reflect passed a missing packet file"; fi
+echo "$out" | grep -q "no-such-packet.md" || probe_fail "missing packet failure never named the file"
+if out=$(cd "$probe" && HARNESS_PROJECT="$probe" HARNESS_ROOT="$root" bash "$root/scripts/reflect.sh" --packet "$probe/deferred-probe.md" --nominate "probe nomination" 2>&1); then probe_fail "reflect passed a packet plus nominate combo"; fi
+echo "$out" | grep -q "cannot be combined" || probe_fail "combo failure never named the combination"
+'
+
 # Due signal in one copy: cadence names the marker's line-1 date; lesson and finding pressure each fire once; an old one-line marker keeps the size rule; a reset at 28 keys clears the line until 8 more land (7 stay silent); a broken memories read refuses the reset without touching the marker.
 probe_step --when "template/scripts/brief.sh template/.claude/agents/librarian.md" "consolidation due signal" bash -c '
 PROBE_SCENARIO="consolidation due signal"

@@ -5,6 +5,7 @@
 #
 #   scripts/reflect.sh [--packet-only] [--note-file harness/handoffs/<ts>.md]
 #     [--nominate "one line"]... [--candidates-file <path>]
+#   scripts/reflect.sh --packet <path> [--packet-only] [--candidates-file <path>] — run the reflector on a deferred packet from an earlier close.
 #
 # Prints a PACKET line with the packet path, then runs the reflector: through
 # scripts/harness agent on the pinned model everywhere except inside opencode,
@@ -39,7 +40,7 @@ cd "$ROOT"
 . "$HARNESS/scripts/lib/paths.sh"
 . "$HARNESS/scripts/lib/journal.sh"
 
-PACKET_ONLY=0 NOTE_FILE="" CANDIDATES_FILE=""
+PACKET_ONLY=0 NOTE_FILE="" CANDIDATES_FILE="" PACKET_PATH=""
 NOMINATIONS=()
 
 usage() {
@@ -141,12 +142,19 @@ while [ $# -gt 0 ]; do
     --note-file) need 2 "$#" "--note-file"; NOTE_FILE="$2"; shift 2;;
     --nominate) need 2 "$#" "--nominate"; NOMINATIONS+=("$2"); shift 2;;
     --candidates-file) need 2 "$#" "--candidates-file"; CANDIDATES_FILE="$2"; shift 2;;
+    --packet) need 2 "$#" "--packet"; PACKET_PATH="$2"; shift 2;;
     -h|--help) usage 0;;
     *) echo "reflect: unknown arg $1" >&2; usage 1;;
   esac
 done
 
-if [ -n "$NOTE_FILE" ]; then
+if [ -n "$PACKET_PATH" ]; then
+  if [ -n "$NOTE_FILE" ] || [ "${#NOMINATIONS[@]}" -gt 0 ]; then
+    echo "reflect: --packet cannot be combined with --note-file or --nominate" >&2; exit 1
+  fi
+  [ -f "$PACKET_PATH" ] || { echo "reflect: no such packet file $PACKET_PATH" >&2; exit 1; }
+  [ -r "$PACKET_PATH" ] || { echo "reflect: cannot read packet file $PACKET_PATH" >&2; exit 1; }
+elif [ -n "$NOTE_FILE" ]; then
   [ -f "$NOTE_FILE" ] || { echo "reflect: no such note file $NOTE_FILE" >&2; exit 1; }
 fi
 
@@ -178,6 +186,7 @@ candidates=/tmp/$(_harness_prefix)-reflect-candidates-$$.md
 # otherwise overwrite each other's packet mid-reflect.
 : > "$candidates" || { echo "reflect: cannot write $candidates" >&2; exit 1; }
 
+build_fresh_packet() {
 # What a review is allowed to see bounds the diff here too: a reflect packet
 # that carried files no reviewer ever reads would propose lessons about code
 # nobody looks at. Project-only, like verify.steps.sh.
@@ -342,6 +351,18 @@ fi
 
 echo "$packet ($label, $lines lines, ~$tokens tokens)"
 echo "PACKET $packet"
+}
+
+if [ -n "$PACKET_PATH" ]; then
+  packet="$PACKET_PATH"
+  label="deferred packet"
+  lines=$(wc -l < "$packet" | tr -d ' ')
+  tokens=$(($(wc -c < "$packet" | tr -d ' ') / 3))
+  echo "$packet ($label, $lines lines, ~$tokens tokens)"
+  echo "PACKET $packet"
+else
+  build_fresh_packet
+fi
 
 # A reviewed list, reused verbatim: no fresh run, so model nondeterminism
 # cannot keep a lesson the session never saw. A preview validates and prints
@@ -349,7 +370,11 @@ echo "PACKET $packet"
 # preview exits above return before this line, so a pure preview writes
 # nothing. Loud never fatal — a missing session id must not fail a reflect.
 if [ "$PACKET_ONLY" -eq 0 ]; then
-  journal_event "reflect" "packet built: $label" || true
+  if [ -n "$PACKET_PATH" ]; then
+    journal_event "reflect" "deferred packet reused: $packet" || true
+  else
+    journal_event "reflect" "packet built: $label" || true
+  fi
 fi
 if [ -n "$CANDIDATES_FILE" ]; then
   reuse_candidates

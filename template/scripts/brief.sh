@@ -584,6 +584,75 @@ def escalation():
         return None
     return f"waiting on you: {len(waiting)} — bd list --label needs-human"
 
+# --- a deferred reflect still waiting ---------------------------------------
+# The wrap-up defers the reflector by default: the packet sits under .tmp/
+# and a reflect-deferred row points at it. The next session runs it with
+# scripts/harness reflect --packet <packet> and logs reflect-handled when
+# done. One line naming the oldest pending packet (bead, date), plus a count
+# when more wait; a packet file that is gone says so and names the handled
+# log instead. Silent when none pending. Never raises, like laurel above: a
+# broken log must cost this line, not the whole brief.
+def pending_reflect():
+    try:
+        path = os.path.join(root, "harness", "learning.jsonl")
+        try:
+            text = open(path, errors="replace").read().splitlines()
+        except OSError:
+            return None
+        rows = []
+        for l in text:
+            s = l.strip()
+            if not s or s.startswith("#"):
+                continue
+            try:
+                e = json.loads(s)
+            except ValueError:
+                continue
+            if isinstance(e, dict):
+                rows.append(e)
+        def norm(p):
+            full = p if os.path.isabs(p) else os.path.join(root, p)
+            return os.path.normpath(full)
+        handled = set()
+        for e in rows:
+            if e.get("kind") == "reflect-handled":
+                p = e.get("packet")
+                if isinstance(p, str) and p:
+                    handled.add(norm(p))
+        pending = []
+        for e in rows:
+            if e.get("kind") != "reflect-deferred":
+                continue
+            p = e.get("packet")
+            if not isinstance(p, str) or not p:
+                continue
+            if norm(p) not in handled:
+                pending.append(e)
+        if not pending:
+            return None
+        first = pending[0]
+        pkt = first.get("packet")
+        bead = first.get("bead")
+        if not isinstance(bead, str) or not bead:
+            bead = "?"
+        date = str(first.get("ts") or "")[:10] or "unknown date"
+        full = pkt if os.path.isabs(pkt) else os.path.join(root, pkt)
+        try:
+            gone = not os.path.isfile(full)
+        except Exception:
+            gone = False
+        if gone:
+            line = (f"reflect pending: {pkt} (bead {bead}, {date})"
+                    f" — packet file gone, run journal.sh reflect-handled --packet {pkt} --bead {bead} and move on")
+        else:
+            line = (f"reflect pending: {pkt} (bead {bead}, {date})"
+                    f" — run scripts/harness reflect --packet {pkt} before new work")
+        if len(pending) > 1:
+            line += f" (+{len(pending) - 1} more pending — oldest first)"
+        return line
+    except Exception:
+        return None
+
 # --- whether the beads are reaching git ------------------------------------
 # The ledger rides its own ref (refs/dolt/data), which moves only when
 # something runs `bd dolt push` — a normal `git push` carries none of it. This
@@ -670,6 +739,10 @@ if not ready and not active:
 esc = escalation()
 if esc:
     out.append(esc)
+
+rp = pending_reflect()
+if rp:
+    out.append(rp)
 
 # Keys only. `bd prime` pastes every memory in full, which is thorough and gets
 # expensive as they accumulate; a list of what's known costs a few tokens and
