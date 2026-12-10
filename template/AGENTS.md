@@ -31,7 +31,8 @@ scripts/harness session
 > opencode: `.opencode/plugins/harness-session.js` runs `scripts/harness session` and puts its output in your system prompt. If you do not see the brief, run it yourself before anything else.
 
 The seat and what it's for, the last session's note, the ready work, the known
-traps, in about 500 tokens. Claude Code runs it as a SessionStart hook and opencode through its session
+traps, plus any `reflect pending: <packet>` line owed a `scripts/harness
+reflect --packet` pass sealed by `journal.sh reflect-handled`, in about 500 tokens. Claude Code runs it as a SessionStart hook and opencode through its session
 plugin, but the brief is *state* rather than a static file, so
 if your tool didn't hand it to you, run it yourself. Starting cold is how a
 session spends its first ten minutes rediscovering what the ledger already knew.

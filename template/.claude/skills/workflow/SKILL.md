@@ -94,18 +94,13 @@ Every finished piece of work ends by asking where its residue goes:
 
 **Reflect is deferred by default.** The closing wrap-up builds the packet,
 saves it under `.tmp/reflect-*.md`, logs one `kind=reflect-deferred` row to
-`harness/learning.jsonl`, and prints the path; the next session runs the
-reflector and keeps. Preview the packet with
-`bash "$(scripts/harness root)/scripts/reflect.sh" --packet-only`, or run the
-full pass with `scripts/harness reflect` (builds the packet, runs the
-reflector, prints the candidates and the candidates file path, writes nothing
-to learning.jsonl), then keep with `--keep-lesson N` passing the same
-`--candidates-file <path>` the preview printed — without it a fresh run
-renumbers the candidates — (memory-tier keeps land via `bd remember`; other
-tiers you apply as small deltas in place), and every decided candidate is
-logged to `harness/learning.jsonl` with its outcome. Pass `--reflect-now` at
-close to run the full reflect inline instead. Never rewrite prose for a kept
-lesson; apply the delta in place.
+`harness/learning.jsonl`, and prints the path; a `reflect pending: <packet>`
+line in the brief means the next round owes the sweep before it claims work.
+Pay it with `scripts/harness reflect --packet <packet>`, log each verdict
+with `journal.sh lesson --outcome kept|dropped`, and mark the sweep complete
+with `journal.sh reflect-handled`, which appends the `kind=reflect-handled`
+row. Pass `--reflect-now` at close to run the full reflect inline instead.
+Never rewrite prose for a kept lesson; apply the delta in place.
 
 Captures carrying description, design, or acceptance go through `bd create`,
 not `bd q` — `bd q` stays the one-line discovery capture.

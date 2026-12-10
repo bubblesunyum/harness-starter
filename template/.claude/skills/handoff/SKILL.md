@@ -45,17 +45,22 @@ packet, saves it under `.tmp/reflect-*.md`, logs one `kind=reflect-deferred`
 row to `harness/learning.jsonl`, and prints the packet path. The row lands
 only once the gate has passed, carrying the head and start revs; the `.tmp`
 packet itself never leaves the machine, and those revs let another checkout
-rebuild the diff. The next session
-runs the reflector and keeps — preview with `scripts/harness reflect` (builds
-the packet, runs the reflector, prints the candidates and the candidates file
-path, writes nothing to learning.jsonl), then keep with `wrap-up
---candidates-file <path> --keep-lesson N` for what to keep (memory-tier keeps
-land via `bd remember`; other tiers you apply as small deltas by hand) —
-without the same `--candidates-file` a fresh run renumbers the candidates
-under you. Pass `--reflect-now` to run the full reflect at close instead;
+rebuild the diff. The next session clears it first: when the brief prints
+`reflect pending: <packet>`, run `scripts/harness reflect --packet
+<.tmp/reflect-*.md>` before new work and review each candidate. Memory-tier
+keeps land immediately via `bd remember` plus a `journal.sh lesson --outcome
+kept` row; trivial skill, CLAUDE.md, or reviewer-trap deltas apply on the
+spot, anything bigger becomes the round's opening bead with its keep logged
+alongside its `--why`. Log every decided candidate with `journal.sh lesson
+--outcome kept|dropped`, then close the sweep via `journal.sh reflect-handled`
+(`bash "$(scripts/harness root)/scripts/lib/journal.sh" reflect-handled
+--packet <rel> --bead <id>`), which appends the `kind=reflect-handled` row;
+declining the pass closes it the same way with `--why` naming the reason.
+Pass `--reflect-now` to run the full reflect at close instead;
 `--no-reflect` skips it; a clean tree with an empty journal skips itself and
 says so. `--candidates-file` reuse is unchanged: a keep from a reviewed list
-passes the same path so the indices mean what the session saw. Zero candidates
+passes the same path with `--keep-lesson N` so the indices mean what the
+session saw. Zero candidates
 is normal. Log anything decided outside wrap-up with
 `bash "$(scripts/harness root)/scripts/lib/journal.sh" lesson --tier <tier>
 --target <target> --text <text>
