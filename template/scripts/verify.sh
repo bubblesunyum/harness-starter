@@ -925,6 +925,11 @@ fi
 # serial step still runs — a beads-only diff moves the live ledger the
 # local-ok check reads, but nothing any probe observes.
 ledger_guard_install
+# Side effect in the contract: the check refreshes a stale TRACKED export in
+# place (the worktree file is rewritten from the live ledger, memories
+# included) and passes, saying refreshed — a beads-only diff can arrive here
+# stale and still pass. Missing, untracked, gitignored, or unrefreshable
+# exports still fail.
 if ! in_probe_mode; then
   if export_out="$("$(harness_script ledger-export-check.sh)" 2>&1)"; then
     echo "$export_out"
@@ -1037,6 +1042,18 @@ if bad:
     print("clear it on close (bd label remove <id> backlog), or drop the label by hand")
     sys.exit(1)
 PYEOF'
+
+# A work commit with no later handoff capture leaves the round unrecorded,
+# and nothing else reddens for it — so skipping wrap-up stays free. The gate
+# fails that shape here and stays silent mid-round: in progress beads mean
+# the round is still open, and a pending handoff note means wrap-up already
+# holds it (its own pre-commit gate must pass with the note staged). Serial,
+# so the --quick and ledger lanes judge it too; probe runs never judge it.
+# The body lives in round-captured.py beside the other gate scripts, so the
+# check reads as one implementation rather than an inline heredoc.
+if ! in_probe_mode; then
+  step "round captured" python3 "$(harness_script round-captured.py)" check
+fi
 
 step "codex support" python3 "$(harness_script codex-support.py)" check
 # Self-tests: hermetic by construction — each builds its own throwaway root —

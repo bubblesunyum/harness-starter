@@ -342,6 +342,15 @@ else
 fi
 (cd "$FIX" && git add -A >/dev/null 2>&1 && git -c commit.gpgsign=false commit -m "repair plugin $BID" >/dev/null 2>&1) || true
 
+# The round-capture gate fails work commits with no later handoff note while
+# no bead is in progress, which is exactly this fixture after the repair
+# commit. Claiming the filed bead keeps the round legitimately open for the
+# verify below; the later refresh step never re-runs the gate.
+if ! (cd "$FIX" && bd update "$BID" --claim >/dev/null 2>&1); then
+  echo "FAIL setup: cannot claim the probe bead"
+  exit 1
+fi
+
 # --- the gate passes on the converted tree ---
 if "$FIX/scripts/harness" verify >"$TMP/verify.log" 2>&1; then
   pass "harness verify passes afterwards"

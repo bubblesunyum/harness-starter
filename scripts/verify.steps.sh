@@ -756,7 +756,7 @@ PYEOF
 '
 
 # Skip and fail-soft share one copy with a stubbed gate: --no-reflect skips out loud and a dead reflector warns and continues. Prose-only reads as zero candidates with a note, never REFLECTOR_FAILED. Verify is stubbed here because the reflector is under test, not the gate, keeping the scenario under time.
-probe_step --when "template/scripts/wrap-up.sh template/scripts/reflect.sh template/.claude/agents/reflector.md template/scripts/lib/journal.sh template/scripts/harness" "reflect skips and fails soft" bash -c '
+probe_step --when "template/scripts/wrap-up.sh template/scripts/reflect.sh template/.claude/agents/reflector.md template/scripts/lib/journal.sh template/scripts/harness template/scripts/verify.sh template/scripts/ledger-export-check.sh" "reflect skips and fails soft" bash -c '
 PROBE_SCENARIO="reflect skips and fails soft"
 golden_probe || probe_fail "no golden fixture"
 top="$PWD"
@@ -767,6 +767,13 @@ chmod +x "$probe/scripts/verify.sh" || probe_fail "cannot chmod the gate stub"
 (cd "$probe" && git add -A >/dev/null 2>&1 && git -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit --no-verify -qm init) || probe_fail "probe init commit failed"
 bid=$(cd "$probe" && bd create "probe reflect skips" --design d --acceptance a --silent 2>/dev/null) || probe_fail "cannot file a probe bead"
 await_bead_ready "$probe" "$bid" || probe_fail "probe bead never resolved"
+(cd "$probe" && bd update "$bid" --claim >/dev/null 2>&1) || probe_fail "cannot claim the probe bead"
+tries=0
+while ! (cd "$probe" && bd list --status in_progress --json 2>/dev/null | grep -qF "$bid"); do
+  tries=$((tries + 1))
+  [ "$tries" -ge "$POLL_TRIES" ] && probe_fail "probe bead never showed in progress"
+  sleep "$POLL_INTERVAL"
+done
 echo "probe work" > "$probe/probe-work.txt" || probe_fail "cannot dirty the probe"
 out=$(cd "$probe" && env -u OPENCODE_BIN HARNESS_HOME="$top" HARNESS_SESSION_ID=probe-flag "$probe/scripts/harness" wrap-up --quick --no-push --no-reflect -m "probe no-reflect close $bid" --bead "$bid" 2>&1) || probe_fail "wrap-up failed with --no-reflect"
 echo "$out" | grep -q "reflect skipped (--no-reflect)" || probe_fail "--no-reflect never said it skipped"
@@ -774,7 +781,7 @@ if echo "$out" | grep -q "reflector proposed"; then probe_fail "--no-reflect sti
 echo "more probe work" >> "$probe/probe-work.txt" || probe_fail "cannot dirty the probe again"
 printf "%s\n" "#!/usr/bin/env python3" "import sys" "a=sys.argv[1:]" "if a[:1]==[\"--version\"]:" "    print(\"opencode 2.0.0\")" "else:" "    sys.stderr.write(\"fake opencode: no model here\")" "    sys.exit(1)" > "$probe/opencode" || probe_fail "cannot plant failing fake opencode"
 chmod +x "$probe/opencode" || probe_fail "cannot chmod the fake"
-out=$(cd "$probe" && env -u OPENCODE_SESSION_ID -u OPENCODE_BIN HARNESS_HOME="$top" PATH="$probe:$PATH" HARNESS_SESSION_ID=probe-fail "$probe/scripts/harness" wrap-up --quick --no-push -m "probe failed-reflect close $bid" --bead "$bid" 2>&1) || probe_fail "wrap-up failed when the reflector failed"
+out=$(cd "$probe" && env -u OPENCODE_SESSION_ID -u OPENCODE_BIN HARNESS_HOME="$top" PATH="$probe:$PATH" HARNESS_SESSION_ID=probe-fail "$probe/scripts/harness" wrap-up --quick --no-push --reflect-now -m "probe failed-reflect close $bid" --bead "$bid" 2>&1) || probe_fail "wrap-up failed when the reflector failed"
 echo "$out" | grep -q "continuing without candidates" || probe_fail "reflector failure never warned and continued"
 # A prose-only reply is zero candidates with a note, never REFLECTOR_FAILED.
 # Direct reflect.sh keeps this under time: same agent stub as the wrap-up
@@ -829,7 +836,7 @@ grep -q -- "--keep-lesson" "$root/.claude/skills/handoff/SKILL.md" || probe_fail
 '
 
 # Propose path in one copy with a stubbed gate: fake opencode returns two candidates, wrap-up keeps one (the other logs unreviewed), learning log and export carry it. Reviewed closes log kept/dropped, brief pressure counts only kept, and a failed keyed remember logs failed. Same stub reason as above.
-probe_step --when "template/scripts/wrap-up.sh template/scripts/reflect.sh template/.claude/agents/reflector.md template/scripts/lib/journal.sh template/scripts/brief.sh template/scripts/harness" "reflect proposes a lesson and logs it kept" bash -c '
+probe_step --when "template/scripts/wrap-up.sh template/scripts/reflect.sh template/.claude/agents/reflector.md template/scripts/lib/journal.sh template/scripts/brief.sh template/scripts/harness template/scripts/verify.sh template/scripts/ledger-export-check.sh" "reflect proposes a lesson and logs it kept" bash -c '
 PROBE_SCENARIO="reflect proposes a lesson and logs it kept"
 golden_probe || probe_fail "no golden fixture"
 top="$PWD"
@@ -841,12 +848,19 @@ chmod +x "$probe/scripts/verify.sh" || probe_fail "cannot chmod the gate stub"
 (cd "$probe" && git add -A >/dev/null 2>&1 && git -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit --no-verify -qm init) || probe_fail "probe init commit failed"
 bid=$(cd "$probe" && bd create "probe reflect work" --design d --acceptance a --silent 2>/dev/null) || probe_fail "cannot file a probe bead"
 await_bead_ready "$probe" "$bid" || probe_fail "probe bead never resolved"
+(cd "$probe" && bd update "$bid" --claim >/dev/null 2>&1) || probe_fail "cannot claim the probe bead"
+tries=0
+while ! (cd "$probe" && bd list --status in_progress --json 2>/dev/null | grep -qF "$bid"); do
+  tries=$((tries + 1))
+  [ "$tries" -ge "$POLL_TRIES" ] && probe_fail "probe bead never showed in progress"
+  sleep "$POLL_INTERVAL"
+done
 HARNESS_SESSION_ID=probe-reflect HARNESS_PROJECT="$probe" HARNESS_ROOT="$root" bash "$root/scripts/lib/journal.sh" event verify "passed" || probe_fail "probe journal write failed"
 echo "probe work" > "$probe/probe-work.txt" || probe_fail "cannot dirty the probe"
 fake="$probe/opencode"
 printf "%s\n" "#!/usr/bin/env python3" "import json,os,sys" "a=sys.argv[1:]" "if a[:1]==[\"--version\"]:" "    print(\"opencode 2.0.0\")" "else:" "    print(json.dumps({\"type\":\"text\",\"part\":{\"text\":os.environ[\"FAKE_CANDIDATE\"]},\"sessionID\":\"ses_probe\"}))" > "$fake" || probe_fail "cannot plant fake opencode"
 chmod +x "$fake" || probe_fail "cannot chmod the fake"
-out=$(cd "$probe" && env -u OPENCODE_SESSION_ID -u OPENCODE_BIN HARNESS_HOME="$top" PATH="$probe:$PATH" OPENCODE_CONFIG_CONTENT="{\"agent\":{}}" HARNESS_SESSION_ID=probe-reflect FAKE_CANDIDATE="$(printf "%s\n%s" "{\"tier\":\"memory\",\"target\":\"probe-trap\",\"text\":\"probe lesson text here\",\"evidence\":\"$bid\"}" "{\"tier\":\"memory\",\"target\":\"probe-unreviewed\",\"text\":\"unreviewed lesson text\",\"evidence\":\"$bid\"}")" "$probe/scripts/harness" wrap-up --quick --no-push -m "probe reflect $bid" --bead "$bid" --keep-lesson 1 2>&1) || probe_fail "wrap-up failed"
+out=$(cd "$probe" && env -u OPENCODE_SESSION_ID -u OPENCODE_BIN HARNESS_HOME="$top" PATH="$probe:$PATH" OPENCODE_CONFIG_CONTENT="{\"agent\":{}}" HARNESS_SESSION_ID=probe-reflect FAKE_CANDIDATE="$(printf "%s\n%s" "{\"tier\":\"memory\",\"target\":\"probe-trap\",\"text\":\"probe lesson text here\",\"evidence\":\"$bid\"}" "{\"tier\":\"memory\",\"target\":\"probe-unreviewed\",\"text\":\"unreviewed lesson text\",\"evidence\":\"$bid\"}")" "$probe/scripts/harness" wrap-up --quick --no-push --reflect-now -m "probe reflect $bid" --bead "$bid" --keep-lesson 1 2>&1) || probe_fail "wrap-up failed"
 echo "$out" | grep -q "reflector proposed 2 candidate" || probe_fail "wrap-up never reported the candidates"
 echo "$out" | grep -q "lesson 1 .* kept" || probe_fail "wrap-up never marked lesson 1 kept"
 echo "$out" | grep -q "lesson 2 .* unreviewed" || probe_fail "fresh close never marked lesson 2 unreviewed"
@@ -903,6 +917,190 @@ printf "%s\n" "{\"kind\": \"lesson\", \"tier\": \"memory\", \"target\": \"probe-
 out=$(cd "$probe" && HARNESS_HOME="$top" HARNESS_PROJECT="$probe" "$probe/scripts/harness" brief 2>&1) || probe_fail "brief failed over pressure rows"
 echo "$out" | grep -q "lessons on probe-trap" || probe_fail "brief never counted kept pressure"
 if echo "$out" | grep -q "lessons on probe-pressure-ignored"; then probe_fail "brief counted unreviewed pressure"; fi
+'
+
+# Atomic close in one copy with a stubbed gate: work plus the handoff note
+# land in exactly one commit carrying the work, the note and the fresh
+# export, the tree ends clean and the session live file is gone. A second
+# note-only cycle lands one artifact commit. The stubbed gate keeps the
+# scenario on the commit shape, not the gate.
+probe_step --when "template/scripts/wrap-up.sh template/scripts/verify.sh template/scripts/ledger-export-check.sh template/scripts/harness template/scripts/round-captured.py" "wrap-up lands work and handoff note in one commit" bash -c '
+PROBE_SCENARIO="wrap-up lands work and handoff note in one commit"
+golden_probe || probe_fail "no golden fixture"
+top="$PWD"
+root="$(probe_shared_root "$probe")" || probe_fail "finder cannot resolve the harness"
+HARNESS_HOME="$top" "$probe/scripts/harness" link >/dev/null 2>&1 || probe_fail "cannot link the probe install"
+printf "%s\n" "step \"probe build\" true" > "$probe/scripts/verify.steps.sh" || probe_fail "cannot plant trivial steps"
+printf "%s\n" "#!/bin/bash" "exit 0" > "$probe/scripts/verify.sh" || probe_fail "cannot plant the gate stub"
+chmod +x "$probe/scripts/verify.sh" || probe_fail "cannot chmod the gate stub"
+(cd "$probe" && git add -A >/dev/null 2>&1 && git -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit --no-verify -qm init) || probe_fail "probe init commit failed"
+# A noteless round-end is refused before any ledger write: a filed and
+# claimed bead with dirty work but no note fails naming --note-file, lands
+# no commit, and stays in progress. Placed before the atomic cycle, while
+# HEAD still sits past the last handoff commit, so the refusal can fire;
+# cleaned up after so the atomic cycle starts fresh.
+bidr=$(cd "$probe" && bd create "probe atomic refusal" --design d --acceptance a --silent 2>/dev/null) || probe_fail "cannot file the refusal bead"
+await_bead_ready "$probe" "$bidr" || probe_fail "refusal bead never resolved"
+(cd "$probe" && bd update "$bidr" --claim >/dev/null 2>&1) || probe_fail "cannot claim the refusal bead"
+tries=0
+while ! (cd "$probe" && bd list --status in_progress --json 2>/dev/null | grep -qF "$bidr"); do
+  tries=$((tries + 1))
+  [ "$tries" -ge "$POLL_TRIES" ] && probe_fail "refusal bead never showed in progress"
+  sleep "$POLL_INTERVAL"
+done
+echo "refusal probe work" > "$probe/probe-refusal.txt" || probe_fail "cannot dirty the probe for refusal"
+before_r=$(cd "$probe" && git rev-list --count HEAD 2>/dev/null) || probe_fail "cannot count before the refusal close"
+if out=$(cd "$probe" && HARNESS_HOME="$top" HARNESS_SESSION_ID=probe-atomic "$probe/scripts/harness" wrap-up --quick --no-push --no-reflect -m "probe atomic refusal $bidr" --bead "$bidr" --close "$bidr" --reason done 2>&1); then probe_fail "noteless round-end was not refused"; fi
+echo "$out" | grep -q -- "--note-file" || probe_fail "refusal never named --note-file"
+after_r=$(cd "$probe" && git rev-list --count HEAD 2>/dev/null) || probe_fail "cannot count after the refusal close"
+[ "$after_r" = "$before_r" ] || probe_fail "refused close landed a commit"
+if ! (cd "$probe" && bd list --status in_progress --json 2>/dev/null | grep -qF "$bidr"); then probe_fail "refused bead left in progress"; fi
+rm -f "$probe/probe-refusal.txt" || probe_fail "cannot clean the refusal file"
+(cd "$probe" && bd close "$bidr" --reason "probe" >/dev/null 2>&1) || probe_fail "cannot close the refusal bead"
+bid=$(cd "$probe" && bd create "probe atomic close work" --design d --acceptance a --silent 2>/dev/null) || probe_fail "cannot file a probe bead"
+await_bead_ready "$probe" "$bid" || probe_fail "probe bead never resolved"
+HARNESS_SESSION_ID=probe-atomic HARNESS_PROJECT="$probe" HARNESS_ROOT="$root" bash "$root/scripts/lib/journal.sh" event verify "passed" || probe_fail "probe journal write failed"
+echo "probe work" > "$probe/probe-work.txt" || probe_fail "cannot dirty the probe"
+note="harness/handoffs/2099-01-01T00-00-00Z.md"
+printf "%s\n" "# probe handoff" "stands at probe work" > "$probe/$note" || probe_fail "cannot plant the handoff note"
+before=$(cd "$probe" && git rev-list --count HEAD 2>/dev/null) || probe_fail "cannot count the base commits"
+out=$(cd "$probe" && HARNESS_HOME="$top" HARNESS_SESSION_ID=probe-atomic "$probe/scripts/harness" wrap-up --quick --no-push --no-reflect --note-file "$note" -m "probe atomic close $bid" --bead "$bid" --close "$bid" --reason done 2>&1) || probe_fail "wrap-up failed"
+after=$(cd "$probe" && git rev-list --count HEAD 2>/dev/null) || probe_fail "cannot count the close commits"
+[ "$after" = "$((before + 1))" ] || probe_fail "wrap-up landed $((after - before)) commits, want exactly 1"
+(cd "$probe" && git show HEAD:probe-work.txt 2>/dev/null | grep -q "probe work") || probe_fail "HEAD misses the work file"
+(cd "$probe" && git show "HEAD:$note" 2>/dev/null | grep -q "probe handoff") || probe_fail "HEAD misses the handoff note"
+(cd "$probe" && git show HEAD:.beads/issues.jsonl 2>/dev/null | grep -qF "$bid") || probe_fail "HEAD export misses the closed bead"
+[ -z "$(cd "$probe" && git status --porcelain)" ] || probe_fail "tree still dirty after wrap-up"
+[ ! -e "$probe/harness/handoffs/.live-probe-atomic.md" ] || probe_fail "own live file survives the close"
+note2="harness/handoffs/2099-01-02T00-00-00Z.md"
+printf "%s\n" "# probe handoff two" "stands at nothing new" > "$probe/$note2" || probe_fail "cannot plant the second note"
+before2="$after"
+out=$(cd "$probe" && HARNESS_HOME="$top" HARNESS_SESSION_ID=probe-atomic "$probe/scripts/harness" wrap-up --quick --no-push --no-reflect --note-file "$note2" -m "probe note-only" 2>&1) || probe_fail "note-only wrap-up failed"
+after2=$(cd "$probe" && git rev-list --count HEAD 2>/dev/null) || probe_fail "cannot count the note-only commits"
+[ "$after2" = "$((before2 + 1))" ] || probe_fail "note-only landed $((after2 - before2)) commits, want exactly 1"
+(cd "$probe" && git show "HEAD:$note2" 2>/dev/null | grep -q "probe handoff two") || probe_fail "HEAD misses the second note"
+[ -z "$(cd "$probe" && git status --porcelain)" ] || probe_fail "tree still dirty after note-only"
+# Note-only with default flags: clean tree plus one new note and nothing else.
+# Sibling contract says note-only closes skip reflect and stage only the
+# note, so this lands one artifact commit carrying just the note and logs no
+# reflect-deferred row.
+note3="harness/handoffs/2099-01-03T00-00-00Z.md"
+printf "%s\n" "# probe handoff three" "stands at nothing new either" > "$probe/$note3" || probe_fail "cannot plant the third note"
+before3="$after2"
+out=$(cd "$probe" && HARNESS_HOME="$top" HARNESS_SESSION_ID=probe-atomic "$probe/scripts/harness" wrap-up --quick --no-push --note-file "$note3" -m "probe note-only default" 2>&1) || probe_fail "default note-only wrap-up failed"
+after3=$(cd "$probe" && git rev-list --count HEAD 2>/dev/null) || probe_fail "cannot count the default note-only commits"
+[ "$after3" = "$((before3 + 1))" ] || probe_fail "default note-only landed $((after3 - before3)) commits, want exactly 1"
+files3=$(cd "$probe" && git diff-tree --no-commit-id --name-only -r HEAD 2>/dev/null) || probe_fail "cannot list the default note-only commit"
+[ "$files3" = "$note3" ] || probe_fail "default note-only commit carries more than the note"
+if [ -f "$probe/harness/learning.jsonl" ] && grep -q "reflect-deferred" "$probe/harness/learning.jsonl" 2>/dev/null; then probe_fail "default note-only logged a reflect-deferred row"; fi
+[ -z "$(cd "$probe" && git status --porcelain)" ] || probe_fail "tree still dirty after default note-only"
+'
+
+# Deferred reflect in one copy with a stubbed gate: a dead fake opencode on
+# PATH proves the default close never invokes the reflector — success, the
+# output names the deferred packet under .tmp/, the packet carries a Reflect
+# packet, and one reflect-deferred learning row (with head/start keys) points
+# at a file that exists. A failing gate first proves the deferred row lands
+# only after verify: the failed close logs no row and the retry is the one
+# row. A second cycle reusing a candidates file keeps lesson 1 without adding
+# another deferred row. The stubbed gate keeps the scenario on reflect.
+probe_step --when "template/scripts/wrap-up.sh template/scripts/reflect.sh template/.claude/agents/reflector.md template/scripts/lib/journal.sh template/scripts/harness template/scripts/verify.sh template/scripts/ledger-export-check.sh template/scripts/round-captured.py" "wrap-up defers reflect by default" bash -c '
+PROBE_SCENARIO="wrap-up defers reflect by default"
+golden_probe || probe_fail "no golden fixture"
+top="$PWD"
+root="$(probe_shared_root "$probe")" || probe_fail "finder cannot resolve the harness"
+HARNESS_HOME="$top" "$probe/scripts/harness" link >/dev/null 2>&1 || probe_fail "cannot link the probe install"
+printf "%s\n" "step \"probe build\" true" > "$probe/scripts/verify.steps.sh" || probe_fail "cannot plant trivial steps"
+printf "%s\n" "#!/bin/bash" "exit 0" > "$probe/scripts/verify.sh" || probe_fail "cannot plant the gate stub"
+chmod +x "$probe/scripts/verify.sh" || probe_fail "cannot chmod the gate stub"
+(cd "$probe" && git add -A >/dev/null 2>&1 && git -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit --no-verify -qm init) || probe_fail "probe init commit failed"
+bid=$(cd "$probe" && bd create "probe defer work" --design d --acceptance a --silent 2>/dev/null) || probe_fail "cannot file a probe bead"
+await_bead_ready "$probe" "$bid" || probe_fail "probe bead never resolved"
+HARNESS_SESSION_ID=probe-defer HARNESS_PROJECT="$probe" HARNESS_ROOT="$root" bash "$root/scripts/lib/journal.sh" event verify "passed" || probe_fail "probe journal write failed"
+printf "%s\n" "#!/usr/bin/env python3" "import sys" "sys.stderr.write(\"fake opencode: no model here\")" "sys.exit(1)" > "$probe/opencode" || probe_fail "cannot plant failing fake opencode"
+chmod +x "$probe/opencode" || probe_fail "cannot chmod the fake"
+echo "probe work" > "$probe/probe-work.txt" || probe_fail "cannot dirty the probe"
+# A failing gate fails the close before anything is captured: the deferred
+# row lands only after verify, so this attempt logs no reflect-deferred row.
+bid0=$(cd "$probe" && bd create "probe defer doomed" --design d --acceptance a --silent 2>/dev/null) || probe_fail "cannot file the doomed bead"
+await_bead_ready "$probe" "$bid0" || probe_fail "doomed bead never resolved"
+printf "%s\n" "#!/bin/bash" "exit 1" > "$probe/scripts/verify.sh" || probe_fail "cannot plant the failing gate stub"
+chmod +x "$probe/scripts/verify.sh" || probe_fail "cannot chmod the failing stub"
+if out=$(cd "$probe" && env -u OPENCODE_SESSION_ID -u OPENCODE_BIN HARNESS_HOME="$top" PATH="$probe:$PATH" HARNESS_SESSION_ID=probe-defer "$probe/scripts/harness" wrap-up --quick --no-push -m "probe defer fail $bid0" --bead "$bid0" --close "$bid0" --reason done 2>&1); then probe_fail "wrap-up passed a failing gate"; fi
+python3 - "$probe/harness/learning.jsonl" <<PYEOF || probe_fail "failed close logged a reflect-deferred row"
+import json
+import os
+import sys
+log = sys.argv[1]
+rows = []
+if os.path.isfile(log):
+    rows = [json.loads(l) for l in open(log) if l.strip() and not l.startswith("#")]
+deferred = [r for r in rows if r.get("kind") == "reflect-deferred"]
+assert len(deferred) == 0, deferred
+PYEOF
+printf "%s\n" "#!/bin/bash" "exit 0" > "$probe/scripts/verify.sh" || probe_fail "cannot restore the gate stub"
+chmod +x "$probe/scripts/verify.sh" || probe_fail "cannot chmod the restored stub"
+# The retry must be a legitimate close: with nothing in progress and no note
+# the pre-write round-end check would refuse it. A filed and claimed bead
+# left open through the retry keeps this a mid-round close.
+bidk=$(cd "$probe" && bd create "probe defer keep-open" --design d --acceptance a --silent 2>/dev/null) || probe_fail "cannot file the keep-open bead"
+await_bead_ready "$probe" "$bidk" || probe_fail "keep-open bead never resolved"
+(cd "$probe" && bd update "$bidk" --claim >/dev/null 2>&1) || probe_fail "cannot claim the keep-open bead"
+tries=0
+while ! (cd "$probe" && bd list --status in_progress --json 2>/dev/null | grep -qF "$bidk"); do
+  tries=$((tries + 1))
+  [ "$tries" -ge "$POLL_TRIES" ] && probe_fail "keep-open bead never showed in progress"
+  sleep "$POLL_INTERVAL"
+done
+out=$(cd "$probe" && env -u OPENCODE_SESSION_ID -u OPENCODE_BIN HARNESS_HOME="$top" PATH="$probe:$PATH" HARNESS_SESSION_ID=probe-defer "$probe/scripts/harness" wrap-up --quick --no-push -m "probe defer $bid" --bead "$bid" --close "$bid" --reason done 2>&1) || probe_fail "default wrap-up failed with a dead reflector"
+echo "$out" | grep -q ".tmp/" || probe_fail "deferred packet never named under .tmp/"
+echo "$out" | grep -qi "defer" || probe_fail "deferred close never said deferred"
+if echo "$out" | grep -q "reflector proposed"; then probe_fail "deferred close ran the reflector"; fi
+if echo "$out" | grep -q "REFLECTOR_FAILED"; then probe_fail "deferred close logged a reflector failure"; fi
+found=0
+for f in $(find "$probe/.tmp" -type f 2>/dev/null); do
+  if grep -q "Reflect packet" "$f" 2>/dev/null; then found=1; break; fi
+done
+[ "$found" = "1" ] || probe_fail "no deferred packet carrying a Reflect packet"
+python3 - "$probe/harness/learning.jsonl" "$probe" <<PYEOF || probe_fail "deferred row missing or its packet file gone"
+import json
+import os
+import sys
+log = sys.argv[1]
+fixture = sys.argv[2]
+rows = [json.loads(l) for l in open(log) if l.strip() and not l.startswith("#")]
+deferred = [r for r in rows if r.get("kind") == "reflect-deferred"]
+assert len(deferred) == 1, deferred
+assert "head" in deferred[-1] and "start" in deferred[-1], deferred[-1]
+pkt = deferred[-1].get("packet") or deferred[-1].get("packet_path") or deferred[-1].get("path") or ""
+assert pkt, deferred[-1]
+full = pkt if os.path.isabs(pkt) else os.path.join(fixture, pkt)
+assert os.path.isfile(full), full
+PYEOF
+printf "%s\n" "{\"tier\": \"memory\", \"target\": \"probe-defer-keep\", \"text\": \"deferred keep lesson\", \"evidence\": \"$bid\"}" > "$probe/candidates.jsonl" || probe_fail "cannot plant the candidates file"
+bid2=$(cd "$probe" && bd create "probe defer keep" --design d --acceptance a --silent 2>/dev/null) || probe_fail "cannot file the keep bead"
+await_bead_ready "$probe" "$bid2" || probe_fail "keep bead never resolved"
+bid3=$(cd "$probe" && bd create "probe defer midround" --design d --acceptance a --silent 2>/dev/null) || probe_fail "cannot file the midround bead"
+await_bead_ready "$probe" "$bid3" || probe_fail "midround bead never resolved"
+(cd "$probe" && bd update "$bid3" --claim >/dev/null 2>&1) || probe_fail "cannot claim the midround bead"
+tries=0
+while ! (cd "$probe" && bd list --status in_progress --json 2>/dev/null | grep -qF "$bid3"); do
+  tries=$((tries + 1))
+  [ "$tries" -ge "$POLL_TRIES" ] && probe_fail "midround bead never showed in progress"
+  sleep "$POLL_INTERVAL"
+done
+echo "more probe work" >> "$probe/probe-work.txt" || probe_fail "cannot dirty the probe again"
+out=$(cd "$probe" && HARNESS_HOME="$top" HARNESS_SESSION_ID=probe-defer "$probe/scripts/harness" wrap-up --quick --no-push --candidates-file "$probe/candidates.jsonl" --keep-lesson 1 -m "probe defer keep $bid2" --bead "$bid2" --close "$bid2" --reason done 2>&1) || probe_fail "candidates-file wrap-up failed"
+echo "$out" | grep -q "kept" || probe_fail "candidates close never logged kept"
+python3 - "$probe/harness/learning.jsonl" <<PYEOF || probe_fail "kept outcome missing or deferred rows grew"
+import json
+import sys
+rows = [json.loads(l) for l in open(sys.argv[1]) if l.strip() and not l.startswith("#")]
+deferred = [r for r in rows if r.get("kind") == "reflect-deferred"]
+assert len(deferred) == 1, deferred
+keep = [r for r in rows if r.get("target") == "probe-defer-keep"]
+assert keep and keep[-1].get("outcome") == "kept", keep
+PYEOF
 '
 
 # Due signal in one copy: cadence names the marker's line-1 date; lesson and finding pressure each fire once; an old one-line marker keeps the size rule; a reset at 28 keys clears the line until 8 more land (7 stay silent); a broken memories read refuses the reset without touching the marker.
@@ -1884,6 +2082,56 @@ probe_step --when "template/scripts/verify.sh scripts/verify.steps.sh" "a missin
   echo "$out" | grep -q "verify.steps.sh" ||
     { echo "error: the failure never named the missing file"; echo "$out"; exit 1; }'
 
+# The round capture contract in one copy with the real gate and trivial
+# project steps: a work commit after the last handoff capture fails naming
+# round captured and the wrap-up remedy while no bead is in progress; a staged
+# deletion of the capture note still fails (deletion is not a pending
+# capture); claiming a bead passes; closing it with a pending note passes;
+# committing the note passes on a clean tree. Judged by the capture line
+# only, so unrelated fixture noise never fails it. One probe to bound the cost.
+probe_step --when "template/scripts/verify.sh scripts/verify.steps.sh template/scripts/wrap-up.sh template/scripts/ledger-export-check.sh template/scripts/round-captured.py" "round captured gate" bash -c '
+  PROBE_SCENARIO="round captured gate"
+  golden_probe || probe_fail "no golden fixture"
+  top="$PWD"
+  HARNESS_HOME="$top" "$probe/scripts/harness" link >/dev/null 2>&1 || probe_fail "cannot link the probe install"
+  printf "%s\n" "step \"probe build\" true" > "$probe/scripts/verify.steps.sh" || probe_fail "cannot plant trivial steps"
+  mkdir -p "$probe/harness/handoffs" || probe_fail "cannot make the handoffs dir"
+  printf "%s\n" "# probe capture" "captured work so far" > "$probe/harness/handoffs/2099-01-01T00-00-00Z.md" || probe_fail "cannot plant the capture note"
+  (cd "$probe" && git add -A >/dev/null 2>&1 && git -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit --no-verify -qm init) || probe_fail "probe init commit failed"
+  bid=$(cd "$probe" && bd create "probe capture work" --design d --acceptance a --silent 2>/dev/null) || probe_fail "cannot file a probe bead"
+  await_bead_ready "$probe" "$bid" || probe_fail "probe bead never resolved"
+  (cd "$probe" && bd close "$bid" --reason "probe" >/dev/null 2>&1) || probe_fail "cannot close the probe bead"
+  await_bead_closed "$probe" "$bid" || probe_fail "probe bead never closed"
+  (cd "$probe" && bd export --include-memories -o .beads/issues.jsonl >/dev/null 2>&1) || probe_fail "cannot export the probe ledger"
+  echo "probe work" > "$probe/probe-work.txt" || probe_fail "cannot dirty the probe"
+  (cd "$probe" && git add -A >/dev/null 2>&1 && git -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit --no-verify -qm "probe work $bid" >/dev/null 2>&1) || probe_fail "cannot commit the probe work"
+  out=$(HARNESS_HOME="$top" "$probe/scripts/harness" verify --quick 2>&1) || true
+  echo "$out" | grep -q "FAIL  round captured" || probe_fail "uncaptured work never failed round captured"
+  echo "$out" | grep -q "wrap-up" || probe_fail "failure never named the wrap-up remedy"
+  (cd "$probe" && git rm -q "harness/handoffs/2099-01-01T00-00-00Z.md" >/dev/null 2>&1) || probe_fail "cannot stage the capture-note deletion"
+  out=$(HARNESS_HOME="$top" "$probe/scripts/harness" verify --quick 2>&1) || true
+  echo "$out" | grep -q "FAIL  round captured" || probe_fail "deleted capture note reads as a pending capture"
+  (cd "$probe" && git checkout -q HEAD -- "harness/handoffs/2099-01-01T00-00-00Z.md" >/dev/null 2>&1) || probe_fail "cannot restore the capture note"
+  bid2=$(cd "$probe" && bd q "probe capture claim" 2>/dev/null) || probe_fail "cannot file the claim bead"
+  await_bead_ready "$probe" "$bid2" || probe_fail "claim bead never resolved"
+  (cd "$probe" && bd update "$bid2" --claim >/dev/null 2>&1) || probe_fail "cannot claim the probe bead"
+  (cd "$probe" && bd export --include-memories -o .beads/issues.jsonl >/dev/null 2>&1) || probe_fail "cannot export after claim"
+  out=$(HARNESS_HOME="$top" "$probe/scripts/harness" verify --quick 2>&1) || true
+  if echo "$out" | grep -q "FAIL  round captured"; then probe_fail "in progress round still fails round captured"; fi
+  echo "$out" | grep -q "round captured" || probe_fail "capture line missing while in progress"
+  (cd "$probe" && bd close "$bid2" --reason "probe" >/dev/null 2>&1) || probe_fail "cannot close the claim bead"
+  await_bead_closed "$probe" "$bid2" || probe_fail "claim bead never closed"
+  (cd "$probe" && bd export --include-memories -o .beads/issues.jsonl >/dev/null 2>&1) || probe_fail "cannot export after close"
+  printf "%s\n" "# probe capture two" "pending capture" > "$probe/harness/handoffs/2099-01-02T00-00-00Z.md" || probe_fail "cannot plant the pending note"
+  out=$(HARNESS_HOME="$top" "$probe/scripts/harness" verify --quick 2>&1) || true
+  if echo "$out" | grep -q "FAIL  round captured"; then probe_fail "pending note still fails round captured"; fi
+  echo "$out" | grep -q "round captured" || probe_fail "capture line missing with a pending note"
+  (cd "$probe" && git add -A >/dev/null 2>&1 && git -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit --no-verify -qm "probe capture $bid2" >/dev/null 2>&1) || probe_fail "cannot commit the pending note"
+  out=$(HARNESS_HOME="$top" "$probe/scripts/harness" verify --quick 2>&1) || true
+  if echo "$out" | grep -q "FAIL  round captured"; then probe_fail "captured tree still fails round captured"; fi
+  echo "$out" | grep -q "round captured" || probe_fail "capture line missing on a clean tree"
+'
+
 # A reference install keeps no ledger-export-check.sh of its own, so the export
 # probes run the shared one — the same script the gate runs — with the probe
 # as its project, resolved through the probe's finder the way a real session
@@ -1913,22 +2161,19 @@ probe_step --when "bin/* commands/add.sh commands/lib/*" "a fresh install hydrat
   (cd "$probe" && bd list 2>&1) | grep -q "seeded" ||
     { echo "error: seeded issue never reached the fresh ledger"; exit 1; }'
 
-# The export probe earns its place: a closed bead left open in the committed
-# file fails the gate naming it, and the regen command from the message clears
-# it. Setup polls for settle with a deadline - rapid bd invocations can read a
-# snapshot from before the mutation landed, and an unasserted fixture would read
-# as a probe that cannot see staleness. The delete path has its own probe
-# below: bare `bd delete` only previews (exit 0, har-67c), so the fixture
-# asserts the preview leaves the bead listed before deleting with --force.
-# The deeper find from that bead: `bd config` and `bd info` auto-import a
-# stale .beads/issues.jsonl when the ledger looks stale to them, resurrecting
+# The export probe earns its place: a stale tracked export is refreshed in
+# place by the check and passes, saying refreshed. Setup polls for settle
+# with a deadline - rapid bd invocations can read a snapshot from before the
+# mutation landed, and an unasserted fixture would read as a probe that
+# cannot see staleness. The delete path has its own probe below: bare
+# `bd delete` only previews (exit 0, har-67c), so the fixture asserts the
+# preview leaves the bead listed before deleting with --force. The deeper
+# find from that bead: `bd config` and `bd info` auto-import a stale
+# .beads/issues.jsonl when the ledger looks stale to them, resurrecting
 # deleted beads — no timestamp guard can apply to a row that is missing
-# locally. Closes only ever drift the other way (a stale row is skipped unless
-# strictly newer), which is why the close probe above stayed green while a
-# delete drift healed itself. Every harness prefix lookup now reads `bd list`
-# instead, and the probe below trips if a future bd starts healing under those
-# commands too.
-probe_step --when "template/scripts/ledger-export-check.sh template/scripts/hooks/pre-commit template/stubs/scripts/hooks/pre-commit commands/lib/*" "a stale ledger export fails the gate naming the bead" bash -c '
+# locally. Every harness prefix lookup now reads `bd list` instead, and the
+# probe below trips if a future bd starts healing under those commands too.
+probe_step --when "template/scripts/ledger-export-check.sh template/scripts/hooks/pre-commit template/stubs/scripts/hooks/pre-commit commands/lib/* template/scripts/wrap-up.sh template/scripts/verify.sh" "a stale ledger export is refreshed by the gate" bash -c '
   golden_probe || exit 1
   bid=$(cd "$probe" && bd q "probe bead for a stale export" 2>/dev/null) ||
     { echo "error: cannot file a probe bead"; exit 1; }
@@ -1945,24 +2190,18 @@ probe_step --when "template/scripts/ledger-export-check.sh template/scripts/hook
   (cd "$probe" && bd close "$bid" --reason "probe" >/dev/null 2>&1) ||
     { echo "error: cannot close the probe bead"; exit 1; }
   await_bead_closed "$probe" "$bid" || exit 1
-  out=$(probe_export_check "$probe" 2>&1)
-  echo "$out" | grep -q "FAIL  ledger export" || {
-    st=$(probe_json_field "$probe" status) || st="unreadable"
-    if [ "$st" != "closed" ]; then
-      echo "error: the probe close reverted before the gate ran (status: $st)";
-    else
-      echo "error: the gate passed a stale ledger export";
-    fi
-    echo "$out"; exit 1; }
-  echo "$out" | grep -qF "$bid" ||
-    { echo "error: the failure never named the closed bead"; echo "$out"; exit 1; }
-  echo "$out" | grep -q "bd export --include-memories" ||
-    { echo "error: the failure never said how to regen"; echo "$out"; exit 1; }
-  (cd "$probe" && bd export --include-memories -o .beads/issues.jsonl >/dev/null 2>&1) ||
-    { echo "error: cannot regen the probe export"; exit 1; }
-  out=$(probe_export_check "$probe" 2>&1)
+  out=$(probe_export_check "$probe" 2>&1) || { echo "error: the gate failed a stale export instead of refreshing"; echo "$out"; exit 1; }
+  echo "$out" | grep -q "ledger export" || { echo "error: the refresh never named the ledger export"; echo "$out"; exit 1; }
+  echo "$out" | grep -qi "refresh" || { echo "error: the pass never said refreshed"; echo "$out"; exit 1; }
+  (cd "$probe" && bd export --include-memories -o "$probe/.probe-fresh.jsonl" >/dev/null 2>&1) ||
+    { echo "error: cannot write the fresh export"; exit 1; }
+  cmp -s "$probe/.probe-fresh.jsonl" "$probe/.beads/issues.jsonl" ||
+    { echo "error: the refreshed file misses the fresh export"; exit 1; }
+  rm -f "$probe/.probe-fresh.jsonl" ||
+    { echo "error: cannot clean the probe comparison file"; exit 1; }
+  out=$(probe_export_check "$probe" 2>&1) || { echo "error: the gate still fails after a refresh"; echo "$out"; exit 1; }
   echo "$out" | grep -q "ok    ledger export" ||
-    { echo "error: the gate still fails after a regen"; echo "$out"; exit 1; }'
+    { echo "error: the gate still fails after a refresh"; echo "$out"; exit 1; }'
 
 # The commit itself keeps the export fresh: a bead filed and closed (plus a
 # memory remembered) after the last regen, committed with no manual export,
@@ -2008,11 +2247,12 @@ probe_step --when "template/scripts/ledger-export-check.sh template/scripts/hook
     { echo "error: the gate still fails after a hook-refreshed commit"; echo "$out"; exit 1; }'
 
 # The delete half of the drift the export check exists for: a deleted bead
-# still sitting in the committed file fails the gate naming it, and the regen
-# clears it. Opens by pinning the har-67c trap — bare `bd delete` only
-# previews and exits 0, so the bead must still resolve there — then deletes
-# with --force and polls until it stops resolving before asserting anything.
-probe_step --when "template/scripts/ledger-export-check.sh template/scripts/hooks/pre-commit template/stubs/scripts/hooks/pre-commit commands/lib/*" "a deleted bead still exported fails the gate naming the bead" bash -c '
+# still sitting in the tracked file is refreshed away in place and the check
+# passes, saying refreshed. Opens by pinning the har-67c trap — bare
+# `bd delete` only previews and exits 0, so the bead must still resolve
+# there — then deletes with --force and polls until it stops resolving
+# before asserting anything.
+probe_step --when "template/scripts/ledger-export-check.sh template/scripts/hooks/pre-commit template/stubs/scripts/hooks/pre-commit commands/lib/* template/scripts/wrap-up.sh template/scripts/verify.sh" "a deleted bead still exported is refreshed by the gate" bash -c '
   golden_probe || exit 1
   bid=$(cd "$probe" && bd q "probe bead for a deleted export" 2>/dev/null) ||
     { echo "error: cannot file a probe bead"; exit 1; }
@@ -2033,17 +2273,13 @@ probe_step --when "template/scripts/ledger-export-check.sh template/scripts/hook
   (cd "$probe" && bd delete "$bid" --force >/dev/null 2>&1) ||
     { echo "error: cannot delete the probe bead"; exit 1; }
   await_bead_gone "$probe" "$bid" || exit 1
-  out=$(probe_export_check "$probe" 2>&1)
-  echo "$out" | grep -q "FAIL  ledger export" || {
-    echo "error: the gate passed a deleted bead still in the export";
-    echo "$out"; exit 1; }
-  echo "$out" | grep -qF "$bid" ||
-    { echo "error: the failure never named the deleted bead"; echo "$out"; exit 1; }
-  (cd "$probe" && bd export --include-memories -o .beads/issues.jsonl >/dev/null 2>&1) ||
-    { echo "error: cannot regen the probe export"; exit 1; }
-  out=$(probe_export_check "$probe" 2>&1)
+  out=$(probe_export_check "$probe" 2>&1) || { echo "error: the gate failed a deleted bead still exported instead of refreshing"; echo "$out"; exit 1; }
+  echo "$out" | grep -q "ledger export" || { echo "error: the refresh never named the ledger export"; echo "$out"; exit 1; }
+  echo "$out" | grep -qi "refresh" || { echo "error: the pass never said refreshed"; echo "$out"; exit 1; }
+  if grep -qF "$bid" "$probe/.beads/issues.jsonl"; then echo "error: the refreshed file still carries the deleted bead"; exit 1; fi
+  out=$(probe_export_check "$probe" 2>&1) || { echo "error: the gate still fails after a refresh"; echo "$out"; exit 1; }
   echo "$out" | grep -q "ok    ledger export" ||
-    { echo "error: the gate still fails after a regen"; echo "$out"; exit 1; }'
+    { echo "error: the gate still fails after a refresh"; echo "$out"; exit 1; }'
 
 # The har-l5a path: an export with matching content but no git tracking reaches
 # no fresh clone, so the gate fails saying untracked with the fix — and a
