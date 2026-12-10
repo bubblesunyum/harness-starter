@@ -65,9 +65,10 @@ how the pieces fit together.
   timer, not a per-write flush, so without this a session commits a file that
   still lists closed beads and misses new ones. The pre-commit hook regenerates
   the export with memories and stages it on every commit, so the committed
-  file is fresh whatever moved the ledger — that hook is the mechanism; the
-  manual export before verify is the fast path and the gate's check is the
-  backstop. The check runs before every other
+  file is fresh whatever moved the ledger — that hook is the commit-time
+  mechanism; the gate refreshes a stale tracked export in place with a note
+  line and passes, while a missing, untracked, or gitignored export — or a
+  failed regen — still fails. The check runs before every other
   `bd` call in the gate, because several of them auto-import a stale export
   when the ledger looks stale — resurrecting deleted beads — and anything
   earlier would heal the drift under test and report a match on resurrected
@@ -426,11 +427,14 @@ comment is.
 
 ## Reflect reads the close back
 
-Every close ends with one reflector pass over what the session did — the
+Every close leaves a reflector pass over what the session did — the
 diff, the live journal, the beads it settled, recent findings, the note
 draft — and at most three proposed lessons back. The packet is
 `scripts/reflect.sh`, the prompt `.claude/agents/reflector.md`, and the close
-runs them in `scripts/wrap-up.sh` before the ledger writes: default on,
+defers them by default: `scripts/wrap-up.sh` builds the packet, saves it
+under `.tmp/reflect-*.md`, logs one `kind=reflect-deferred` row to
+`harness/learning.jsonl`, and prints the path, and the next session runs the
+reflector and keeps — `--reflect-now` to run the full reflect at close,
 `--no-reflect` to skip, and a clean tree with an empty journal skips itself
 out loud. The reflector runs through `scripts/harness agent` on the pinned
 model, natively inside opencode, and a failed run warns and never blocks the

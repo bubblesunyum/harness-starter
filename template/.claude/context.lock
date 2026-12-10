@@ -5,8 +5,8 @@
     ".claude/agents/reviewer-correctness.md": "3c1250aa822d14fd",
     ".claude/agents/reviewer-design.md": "567f0d3780b6f026",
     ".claude/agents/reviewer-taste.md": "6374618e13f3b517",
-    ".claude/skills/workflow/SKILL.md": "45d097281222f913",
-    "doc": "fba48ac7e05967e0",
+    ".claude/skills/workflow/SKILL.md": "b9b6d3df094755a2",
+    "doc": "e768b8406abecb46",
     "scripts/agent.py": "111f4cb4658cc87c",
     "scripts/brief.sh": "7b2ae036455c7158",
     "scripts/build-wiki.sh": "9abded546f400429",
@@ -16,7 +16,7 @@
     "scripts/opencode-agents.py": "b857d6ca8e163421",
     "scripts/reflect.sh": "16b3fc6f9306c1af",
     "scripts/review.sh": "292618fa5324f976",
-    "scripts/verify.sh": "01e916b60eb71138"
+    "scripts/verify.sh": "f6aa94181e2af85f"
   },
   ".claude/skills/agentic-review/SKILL.md": {
     ".claude/agents/reviewer-correctness.md": "3c1250aa822d14fd",
@@ -31,20 +31,21 @@
     "scripts/agent.py": "c5991a16467704a4"
   },
   ".claude/skills/handoff/SKILL.md": {
-    "doc": "ca136e1f52acf8ad",
+    "doc": "9d1ac4a5e240eb87",
     "scripts/brief.sh": "7b2ae036455c7158",
     "scripts/reflect.sh": "16b3fc6f9306c1af",
-    "scripts/wrap-up.sh": "e373e626396b0ad1"
+    "scripts/wrap-up.sh": "5fe548ea3b9bb0fb"
   },
   ".claude/skills/orchestrate/SKILL.md": {
-    "doc": "cf574c0cd7b43939",
+    "doc": "49b5946c1c63fc13",
     "scripts/agent.py": "111f4cb4658cc87c",
     "scripts/brief.sh": "7b2ae036455c7158",
     "scripts/review.sh": "292618fa5324f976",
-    "scripts/verify.sh": "01e916b60eb71138"
+    "scripts/verify.sh": "f6aa94181e2af85f",
+    "scripts/wrap-up.sh": "5fe548ea3b9bb0fb"
   },
   ".claude/skills/workflow/SKILL.md": {
-    "doc": "45d097281222f913",
+    "doc": "b9b6d3df094755a2",
     "\u2026": ""
   }
 }

@@ -104,10 +104,7 @@ work and spending the day's context learning one bit.
 The project's `scripts/verify.steps.sh` defines its steps and lanes. Document
 project-specific gate guidance in `AGENTS.local.md`.
 
-The gate also checks the committed ledger export matches the ledger. If it
-fails, regen with `bd export --include-memories -o .beads/issues.jsonl` and
-re-run — the committed file is what a fresh clone hydrates from, and nothing
-regenerates it on mutation.
+The gate also checks the committed ledger export matches the ledger: it refreshes a stale tracked `.beads/issues.jsonl` in place with a note line and passes, while a missing, untracked, or gitignored export — or a failed regen — still fails. The pre-commit hook keeps the committed file fresh at commit time; the committed file is what a fresh clone hydrates from.
 
 ## The review pass is standing, not optional
 
@@ -167,9 +164,11 @@ read, and apply its voice there.
 
 ## Closing a session
 
-Settle the ledger, run the gate, commit, and leave a note for whoever wakes up
-next — the close ends on the commit, period: nothing moves after it except
-`ledger-push` (Dolt ref, not the tree). The `handoff` skill has the procedure.
+Close atomically with `scripts/harness wrap-up`: work, fresh ledger export,
+and handoff note land in one commit, and the gate fails a round whose last
+work commit has no later handoff note. The close ends on that commit —
+nothing moves after it except `ledger-push`. The `handoff` skill has the
+procedure.
 
 ---
 

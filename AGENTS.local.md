@@ -6,14 +6,19 @@ The harness installs this file once and never compares or overwrites it.
 
 ## Wrap-up: run the script, don't hand-order the steps
 
-`scripts/harness wrap-up` closes out work in the one order that stays clean —
-ledger writes, push, export, verify, commit — because every `bd` write after
-the export (including `bd close`) re-dirties it, and the gate's first check
-then fails and forces a second full run:
+`scripts/harness wrap-up` closes out work atomically — ledger writes, export,
+verify, commit, push — with the handoff note riding `--note-file` into the same
+commit as the work and export:
 
   scripts/harness wrap-up -m "lowercase terse message" --bead <id> \
     [--close <id> --reason "..."] [--note <id> "..."] [--remember "..."] \
-    [--quick|--full] [--no-push] [--note-file harness/handoffs/<ts>.md]
+    [--no-push] [--reflect-now] [--quick|--full] [--note-file harness/handoffs/<ts>.md]
+
+Reflect is deferred by default: wrap-up saves the packet under `.tmp/reflect-*.md`
+and logs a `reflect-deferred` row for the next session to keep. A stale tracked
+export no longer fails the gate: the gate refreshes it in place with a note
+line, while a missing, untracked, or gitignored export — or a failed regen —
+still fails; freshness at commit time comes from the hook, not the gate.
 
 Every bead commit carries a fresh `.beads/issues.jsonl` (`--bead` feeds the
 commit hook; closed ids resolve). The push is best-effort, never blocking: on

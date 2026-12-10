@@ -8,3 +8,5 @@
 {"case": "verify-gate", "harness_rev": "bd2293a4353266855fa90d32716eb866c377a4b2", "pass": true, "tokens": 100, "ts": "2026-11-18T23:18:09Z"}
 {"case": "commit-bead", "harness_rev": "bd2293a4353266855fa90d32716eb866c377a4b2", "pass": true, "tokens": 82, "ts": "2026-11-19T02:56:16Z"}
 {"case": "verify-gate", "harness_rev": "bd2293a4353266855fa90d32716eb866c377a4b2", "pass": true, "tokens": 146, "ts": "2026-11-19T02:56:16Z"}
+{"case": "commit-bead", "harness_rev": "efe55425220b11fbab94bf4d893cc9e72beb9f7f", "pass": true, "tokens": 87, "ts": "2026-12-10T02:14:22Z"}
+{"case": "verify-gate", "harness_rev": "efe55425220b11fbab94bf4d893cc9e72beb9f7f", "pass": true, "tokens": 123, "ts": "2026-12-10T02:14:22Z"}

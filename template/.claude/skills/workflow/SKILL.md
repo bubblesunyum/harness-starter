@@ -12,9 +12,9 @@ screen at every step, and without spending the account's tokens on ceremony.
 ## The loop
 
 ```
-bd ready → claim → build → scripts/harness verify → review → commit → close → capture
-     ↑                                                                       │
-     └──────────── bd q "<discovery>" ·  bd remember "<trap>" ───────────────┘
+bd ready → claim → build → prove → review → atomic close (wrap-up: work+export+note, gate inside)
+     ↑                                                                              │
+     └────────────── bd q "<discovery>" ·  bd remember "<trap>" ────────────────────┘
 ```
 
 1. **Find work.** `bd ready` lists what's claimable — open, nothing blocking it.
@@ -41,19 +41,25 @@ bd ready → claim → build → scripts/harness verify → review → commit �
    code; `scripts/verify.steps.sh` defines any `--full`-only checks. Don't ask the user to look at
    something you can check yourself: if the project has a way to drive the real
    app and screenshot it, that is the step, and it belongs in its own skill.
+   Prove on a frozen tree — no edits until the run reports.
 5. **Review it.** `bd label add <id> review`, then `scripts/harness review` builds
    the packet and the `agentic-review` skill runs it past agents that didn't
    write it.
    `bd label remove <id> review` when the findings are dealt with.
    Batch before you gate: collect every reviewer's findings first, apply them
-   in one revision, then run the gate once on a frozen tree — no edits until
-   it reports. A gate per revision round multiplies slow probe runs for no new
-   signal, and editing mid-run manufactures phantom failures (a probe split
-   across an edit reads as drift that isn't there).
-6. **Close it.** `bd close <id> --reason "<what actually happened>"`, and commit.
-   Commit often — CLAUDE.md means it. The reason is where the outcome lives when
-   it differs from the plan, which is most of the time.
-7. **Capture it.** Below.
+   in one revision, then gate once on the frozen tree inside the closing
+   wrap-up — no edits until it reports. A gate per revision round multiplies
+   slow probe runs for no new signal, and editing mid-run manufactures phantom
+   failures (a probe split across an edit reads as drift that isn't there).
+6. **Close it atomically.** Intermediate commits are fine with the bead still
+   `in_progress`; the final close lands via wrap-up with `--note-file` and the
+   `--close` flags — work, fresh export, and note in one atomic commit, gated
+   once on the frozen final tree. `bd close <id> --reason "<what actually
+   happened>"` goes through wrap-up's flags at close. Commit often —
+   CLAUDE.md means it. The reason is where the outcome lives when it differs
+   from the plan, which is most of the time.
+7. **Capture it.** Below — the capture rides the atomic close commit; no
+   separate capture commit follows the work commit.
 
 **Name the bead in the commit message** — `Closes <bead-id>`, or just the id in the
 body. A `commit-msg` hook enforces it for work commits, and the id has to
@@ -86,17 +92,23 @@ Every finished piece of work ends by asking where its residue goes:
 | A repeatable procedure | a new skill, or a section in an existing one |
 | Praise the user offered unprompted | a line in `harness/laurels.jsonl` |
 
-**Close with a reflector pass.** `wrap-up` reflects by default: one packet
-over the session's diff, journal, settled beads, findings and note draft,
-and at most three proposed lessons back — zero is normal. The session
-decides: preview the packet with
-`bash "$(scripts/harness root)/scripts/reflect.sh" --packet-only`, keep with
-`--keep-lesson N` (memory-tier keeps land via `bd remember`; other tiers you
-apply as small deltas in place), passing the same `--candidates-file <path>`
-the preview printed from — without it a fresh run renumbers the candidates —
-and every candidate is logged to
-`harness/learning.jsonl` with its outcome. Never rewrite prose for a kept
+**Reflect is deferred by default.** The closing wrap-up builds the packet,
+saves it under `.tmp/reflect-*.md`, logs one `kind=reflect-deferred` row to
+`harness/learning.jsonl`, and prints the path; the next session runs the
+reflector and keeps. Preview the packet with
+`bash "$(scripts/harness root)/scripts/reflect.sh" --packet-only`, or run the
+full pass with `scripts/harness reflect` (builds the packet, runs the
+reflector, prints the candidates and the candidates file path, writes nothing
+to learning.jsonl), then keep with `--keep-lesson N` passing the same
+`--candidates-file <path>` the preview printed — without it a fresh run
+renumbers the candidates — (memory-tier keeps land via `bd remember`; other
+tiers you apply as small deltas in place), and every decided candidate is
+logged to `harness/learning.jsonl` with its outcome. Pass `--reflect-now` at
+close to run the full reflect inline instead. Never rewrite prose for a kept
 lesson; apply the delta in place.
+
+Captures carrying description, design, or acceptance go through `bd create`,
+not `bd q` — `bd q` stays the one-line discovery capture.
 
 **Write a memory when a fact surprised you** — a tool behaving differently than
 its docs suggest, a platform trap, a number worth knowing. Not for what the code

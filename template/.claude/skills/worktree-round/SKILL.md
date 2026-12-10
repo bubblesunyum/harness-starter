@@ -158,14 +158,16 @@ Do these in this order; each step exists to keep the exposure window shut.
    `scripts/harness verify` from the main cwd: this gate proves the
    copy landed cleanly, including the ledger lane the worktree gate
    could not check. It does not replace the worktree gate that
-   already passed. One commit per bead, each naming its bead, per
-   the `orchestrate` commit policy.
-10. Close the ledger after the confirming gate and the code commits.
-    Record bead notes, close each bead with its reason, regen the
-    ledger export, commit that export, and run wrap-up plus
-    ledger-push. The round is not done when the code lands; it is
-    done when the ledger says what landed and the next session can
-    find it.
+   already passed — both are publish-safety gates for the copy, not the
+   round gate, which runs once inside the closing wrap-up. One commit per
+   bead, each naming its bead, per the `orchestrate` commit policy.
+10. Close atomically with wrap-up in main. The final `scripts/harness wrap-up
+    --note-file ...` with all `--close` flags gates once on the frozen final
+    tree and lands last bead work+export+note in one commit; `ledger-push`
+    runs after. Intermediate per-bead commits mid-round are fine with beads
+    still `in_progress` — only this final wrap-up closes the beads. The
+    round is not done when the code lands; it is done when the ledger says
+    what landed and the next session can find it.
 11. Tear down last, after the close. Prove the copy first by
     diffing each collected path between `./.tmp/<round-name>/` and
     main, then run the final sweep before the remove:

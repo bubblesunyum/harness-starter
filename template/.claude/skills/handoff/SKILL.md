@@ -15,58 +15,71 @@ and finish the piece first.
 
 ## The close
 
-The close ends on the commit, period: after the capture lands, zero `bd`
-writes and zero file edits. Anything that moves afterwards is not finishing
-the round — it is starting a new one, and it gets its own bead and its own
-gate.
+The close is one atomic commit via `scripts/harness wrap-up`: work, fresh
+ledger export, and the handoff note (`--note-file`) land together. That commit
+is the one the close ends on — after it, zero `bd` writes and zero file edits.
+Push is the only thing that runs after (it moves the Dolt ref, not the tree).
+The gate fails a round whose last work commit has no later handoff note, so a
+silent mid-round close while beads are still `in_progress` does not pass.
+Wrap-up closes the session's live journal itself when `--note-file` lands;
+mid-round wrap-ups and commits leave the journal open. A wrap-up that would
+finish the round with no bead left `in_progress` is refused unless
+`--note-file` rides along; stopping mid-round while beads stay open needs no
+note. A close with no work commit at all takes no packet and writes no
+row — reflect sits out note-only closes entirely.
 
 Prefer `scripts/harness wrap-up` over hand-ordering the steps below — it runs them
-in the order that stays clean (ledger writes, export, verify, commit, push).
-The pre-commit hook stages a fresh export on every commit, so the order is
-belt and braces; the manual export is the fast path and the gate check the
-backstop. The script proves the promise itself (wrap-up's step 7 fails a dirty
+in the order that stays clean (ledger writes, export, verify, commit, push),
+with the pre-commit hook staging a fresh export on every commit as belt and
+braces. The script proves the promise itself (wrap-up's step 7 fails a dirty
 tree), so a green run already means the rule held:
 
 ```bash
 scripts/harness wrap-up -m "lowercase terse message" --bead <id> \
   [--close <id> --reason "..."] [--note <id> "..."] [--remember "..."] \
-  [--quick|--full] [--no-push] [--note-file harness/handoffs/<ts>.md]
+  [--reflect-now] [--no-reflect] [--quick|--full] [--no-push] [--note-file harness/handoffs/<ts>.md]
 ```
 
-Reflect runs at every close, before the ledger writes: wrap-up builds the
-packet and runs the reflector on the pinned model — natively inside opencode,
-where the session spawns the reflector itself against the printed packet.
+Reflect is deferred by default at close, not run inline: wrap-up builds the
+packet, saves it under `.tmp/reflect-*.md`, logs one `kind=reflect-deferred`
+row to `harness/learning.jsonl`, and prints the packet path. The row lands
+only once the gate has passed, carrying the head and start revs; the `.tmp`
+packet itself never leaves the machine, and those revs let another checkout
+rebuild the diff. The next session
+runs the reflector and keeps — preview with `scripts/harness reflect` (builds
+the packet, runs the reflector, prints the candidates and the candidates file
+path, writes nothing to learning.jsonl), then keep with `wrap-up
+--candidates-file <path> --keep-lesson N` for what to keep (memory-tier keeps
+land via `bd remember`; other tiers you apply as small deltas by hand) —
+without the same `--candidates-file` a fresh run renumbers the candidates
+under you. Pass `--reflect-now` to run the full reflect at close instead;
 `--no-reflect` skips it; a clean tree with an empty journal skips itself and
-says so; a failed reflector warns and never blocks the close. Zero candidates
-is normal. Preview with `scripts/harness reflect` (builds the packet, runs
-the reflector, prints the candidates and the candidates file path, writes
-nothing to learning.jsonl), then keep with `wrap-up --candidates-file
-<path> --keep-lesson N` for what to keep (memory-tier keeps land via `bd
-remember`; other tiers you apply as small deltas by hand) — without the same
-`--candidates-file` a fresh run renumbers the candidates under you.
-Log anything decided outside wrap-up with
+says so. `--candidates-file` reuse is unchanged: a keep from a reviewed list
+passes the same path so the indices mean what the session saw. Zero candidates
+is normal. Log anything decided outside wrap-up with
 `bash "$(scripts/harness root)/scripts/lib/journal.sh" lesson --tier <tier>
 --target <target> --text <text>
 --evidence <evidence> --outcome kept|dropped [--why <why>]`.
 
-Write the note first and pass it as `--note-file`: the run commits the work
-first (the note file excluded), then lands the note in its own capture commit
-— that capture commit is the one the close ends on. Append any laurel before
-the run so it rides the work commit. All closes, notes, and remembers go
-through the flags — never a `bd` call after the capture lands. Push is the
-only thing that runs after (it moves the Dolt ref, not the tree). The numbered
-steps are the manual fallback when the script doesn't fit — same shape, same
-proof at the end:
+Write the note file first and pass it as `--note-file`: it rides the same
+atomic commit as the work and export. Append any laurel before the run so it
+rides the same commit. All closes, notes, and remembers go through the
+flags — never a `bd` call after the capture lands. Push is the only thing that
+runs after (it moves the Dolt ref, not the tree). The numbered steps are the
+manual fallback when the script doesn't fit — same shape, same proof at the
+end:
 
 1. **Settle the ledger.** Claimed beads are closed with a reason, or returned to
    open with `bd update <id> --status open`, followed by
    `bd note <id> "<where it stands>"`. Discoveries filed with `bd q`.
    Anything that surprised you written with `bd remember`. Write the handoff
    note file now, before anything commits.
-2. **Prove the tree and commit.** `scripts/harness verify` passes; commit the work
-   (leaving the note file out), then commit the note file on its own as the
-   capture — that capture commit is the ending commit, and nothing moves
-   after it.
+2. **Prove the tree and commit once.** `scripts/harness verify` passes; commit
+   the work and the note file together in ONE commit (`git add` both, message
+   names the bead) — that atomic commit is the ending commit, and nothing
+   moves after it. A by-hand close leaves the live journal behind, so
+   afterwards run `scripts/harness wrap-up --note-file <same-note>` on the
+   clean tree — a no-op that shuts the journal.
 3. **Push the ledger, after the commit.** `scripts/harness ledger-push`, best-effort:
    a failed push warns and the commit stands. The beads are not in the commit
    you just made — they ride their own git ref, and nothing moves it for you. A
@@ -126,11 +139,10 @@ this file corrupts the one signal in the harness that isn't a metric.
 
 ## Commit the capture
 
-The capture commit is the close's ending commit: wrap-up lands it itself
-(step 5, note file only, after the work commit), and the manual fallback does
-the same by hand. It is the last mutation either way — nothing moves after it.
-The standalone form below is only for a note-only close, where no work commit
-exists to precede it.
+The atomic commit is the close's ending commit: wrap-up lands work+export+note
+together, and the manual fallback does the same by hand in one commit. It is
+the last mutation either way — nothing moves after it. The standalone form
+below remains only for a note-only close, where no work commit exists.
 
 Stage the handoff note and laurel entry, then commit them as session artifacts:
 

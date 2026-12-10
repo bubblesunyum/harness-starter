@@ -115,16 +115,17 @@ and end a stuck one with `scripts/harness agent stop <run-id>`.
   something significant enough to be its own bead: out of scope,
   undecided, or bigger than the fix it rode in with.
 
-## Phase 4 — Collect and gate
+## Phase 4 — Collect and freeze for review
 
 1. Collect reports. **A report is a claim, not evidence**: re-read
    every diff yourself before believing any of it.
-2. Freeze the tree — no edits until the gate reports — and run
-   `scripts/harness verify` once. One gate per round: a gate per worker
-   multiplies slow probe runs for no new signal, and editing mid-run
-   manufactures phantom failures (a probe split across an edit reads
-   as drift that isn't there).
-3. Fix gate failures directly only when super small (a lint line, an
+2. Freeze the tree for review — no edits until reviewers report — and run
+   no standalone gate here: the gate runs once inside the closing wrap-up
+   (Phase 7). Editing mid-review manufactures phantom failures (a probe
+   split across an edit reads as drift that isn't there), so a revision
+   still goes back out as a scoped brief and the tree stays frozen until
+   the review pass lands.
+3. Fix failures directly only when super small (a lint line, an
    import); anything larger goes back out as a revision brief.
 
 Leeway: the orchestrator may run subagents without the full gate+verify
@@ -156,11 +157,11 @@ file the rest as beads, and say plainly what you left and why.
 
 ## Phase 7 — Commit and close
 
-- Commit policy: **split commits by bead by default** — one commit per
-  bead, each naming its bead. Batch into a single round commit only when
-  the beads are super tightly coupled (one story that reads as nonsense
-  split apart). Either way every commit names its bead — the commit-msg
-  hook enforces it.
+- Commit policy: intermediate per-bead commits are fine mid-round with beads
+  still `in_progress` — one commit per bead, each naming its bead. Batch into
+  a single round commit only when the beads are super tightly coupled (one
+  story that reads as nonsense split apart). Either way every commit names its
+  bead — the commit-msg hook enforces it.
 - Attribute multi-author work in the commit body (which beads, which
   workers) so a later session can ask why a line looks the way it does
   and get an answer.
@@ -173,12 +174,14 @@ file the rest as beads, and say plainly what you left and why.
 - Round accounting: per-worker spend vs cap, round total vs budget,
   filed in the same note or a memory so the next round's budget is a
   measurement, not a guess.
-- Close with `scripts/harness wrap-up` — it settles the ledger, runs the gate,
-  and leaves the handoff note for the next session. The close ends on the
-  commit, period: all closes, notes, and remembers go through wrap-up's
-  flags, the note rides `--note-file`, and zero `bd` writes and zero file
-  edits happen after the commit — push is the sole exception (Dolt ref, not
-  the tree) — prove it with `git status` before signing
+- Close atomically with `scripts/harness wrap-up` — pass `--note-file` with
+  all `--close` flags: it gates once on the frozen final tree and lands last
+  work+export+note in one commit, then leaves the handoff note for the next
+  session. No standalone gate runs in Phase 4 — the gate runs once here. The
+  close ends on that commit, period: all closes, notes, and remembers go
+  through wrap-up's flags, the note rides `--note-file`, and zero `bd` writes
+  and zero file edits happen after the commit — push is the sole exception
+  (Dolt ref, not the tree) — prove it with `git status` before signing
   off. Anything that moves afterwards is a new round, with its own bead and
   its own gate.
 
@@ -208,4 +211,4 @@ that never existed.
 | Batched or per-bead commits? | Per-bead by default; batched only when super tightly coupled. |
 | Who is the ledger identity for subagent work? | The orchestrator's note on each bead, per Phase 7. |
 
-<!-- tracks: scripts/brief.sh scripts/verify.sh scripts/review.sh scripts/agent.py -->
+<!-- tracks: scripts/brief.sh scripts/verify.sh scripts/review.sh scripts/agent.py scripts/wrap-up.sh -->
