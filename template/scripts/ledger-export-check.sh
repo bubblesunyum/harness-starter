@@ -1,9 +1,36 @@
 #!/bin/bash
-# Check that the committed beads export matches the live ledger. This is
+# Check that the committed beads export matches the live ledger, refreshing a
+# stale tracked export in place (one line) and passing. Hand-edits to a tracked
+# export are overwritten by the refresh (accepted tradeoff — commit-time
+# freshness is guaranteed by the pre-commit hook regenerating+staging on every
+# commit); missing/untracked/gitignored/regen-failure still fail. This is
 # callable on its own so ledger probes do not need to run the rest of the gate.
 set -uo pipefail
 ROOT="${HARNESS_PROJECT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 cd "$ROOT"
+
+# Temp path for the in-place export refresh below. Global (not local): the
+# EXIT/RETURN cleanup trap reads it after the function's locals are gone.
+_LEDGER_EXPORT_REFRESH_TMP=""
+
+fail_compare() {
+  echo "  FAIL  ledger export"
+  echo "        error: could not compare the live ledger to the committed export:"
+  echo "        bd export --include-memories -o .beads/issues.jsonl"
+}
+
+fail_refresh() {
+  echo "  FAIL  ledger export"
+  echo "        error: could not refresh stale .beads/issues.jsonl ($1) — leaving the last good export in place:"
+  echo "        bd export --include-memories -o .beads/issues.jsonl"
+}
+
+is_uint() {
+  case "${1:-}" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  return 0
+}
 
 ledger_export_check() {
   if ! command -v bd >/dev/null 2>&1 || [ ! -d .beads/embeddeddolt ]; then
@@ -57,58 +84,100 @@ ledger_export_check() {
       return 1
     fi
   fi
-  if ! python3 - "$tmp" .beads/issues.jsonl <<'PYEOF'; then
+  local cmp_out
+  # No apostrophes inside this heredoc: bash 3.2 scans single quotes even
+  # through the quoted delimiter once the heredoc sits inside "$(...)", and an
+  # unbalanced one breaks the whole parse.
+  cmp_out="$(python3 - "$tmp" .beads/issues.jsonl <<'PYEOF'
 import re, sys
 export_path, committed_path = sys.argv[1], sys.argv[2]
 def lines(path):
     with open(path, errors="replace") as f:
         return {l.rstrip("\n") for l in f if l.rstrip("\n")}
 fresh, committed = lines(export_path), lines(committed_path)
-def label(line):
-    m = re.search(r'"id"\s*:\s*"([^"]+)"', line)
-    if m:
-        return m.group(1)
-    m = re.search(r'"key"\s*:\s*"([^"]+)"', line)
-    if m:
-        return "memory:%s" % m.group(1)
-    return line[:60]
-missing = sorted(fresh - committed)
-gone = sorted(committed - fresh)
-if not (missing or gone):
-    sys.exit(0)
-print("  FAIL  ledger export")
-# har-dp5: bd's pre-commit hook rewrites the file as a plain issues-only
+missing = fresh - committed
+gone = committed - fresh
+# har-dp5: the bd pre-commit hook rewrites the file as a plain issues-only
 # export when export.auto=true and .beads paths are staged, dropping every
 # memory from the working copy. A stale file is usually missing a bead or
 # two; a file holding zero memories while the ledger has them is that hook.
-fresh_mem = {l for l in fresh if re.search(r'"_type"\s*:\s*"memory"', l)}
-committed_mem = {l for l in committed if re.search(r'"_type"\s*:\s*"memory"', l)}
-if fresh_mem and not committed_mem:
-    print("        note: the ledger holds %d memories and the file holds none —" % len(fresh_mem))
-    print("        that is the shape of bd's pre-commit plain rewrite, not ordinary drift.")
-    print("        regen with --include-memories, and consider export.auto=false,")
-    print("        which disarms the hook's export (proven on bd 1.1.2).")
-if missing:
-    print("        error: %d line(s) not in the committed export — created or updated since:" % len(missing))
-    for l in missing[:8]:
-        print("        - %s" % label(l))
-    if len(missing) > 8:
-        print("        …and %d more" % (len(missing) - 8))
-if gone:
-    print("        error: %d line(s) still in the committed export — deleted or updated since:" % len(gone))
-    for l in gone[:8]:
-        print("        - %s" % label(l))
-    if len(gone) > 8:
-        print("        …and %d more" % (len(gone) - 8))
-print("        regen it before committing:")
-print("        bd export --include-memories -o .beads/issues.jsonl")
-sys.exit(1)
+fresh_mem = sum(1 for l in fresh if re.search(r'"_type"\s*:\s*"memory"', l))
+committed_mem = sum(1 for l in committed if re.search(r'"_type"\s*:\s*"memory"', l))
+if not (missing or gone):
+    print("MATCH")
+else:
+    print("DIFFER %d %d %d" % (len(missing) + len(gone), fresh_mem, committed_mem))
 PYEOF
+)"
+  if [ $? -ne 0 ]; then
+    fail_compare
     rm -f "$tmp"
     return 1
   fi
+  if [ "$cmp_out" = "MATCH" ]; then
+    rm -f "$tmp"
+    echo "  ok    ledger export matches the committed file"
+    return 0
+  fi
+  case "$cmp_out" in
+    DIFFER\ *) ;;
+    *)
+      fail_compare
+      rm -f "$tmp"
+      return 1
+      ;;
+  esac
+  # Tracked but stale: refresh in place instead of failing. Hand-edits to the
+  # tracked export are overwritten here (accepted tradeoff — the pre-commit
+  # hook regenerates+stages on every commit, so commit-time freshness holds).
+  # deliberate: word-split the DIFFER line into positional fields; quoting here would break the parse.
+  set -- $cmp_out
+  local changed fresh_mem committed_mem
+  changed="${2:-0}"
+  fresh_mem="${3:-0}"
+  committed_mem="${4:-0}"
+  if ! is_uint "$changed" || ! is_uint "$fresh_mem" || ! is_uint "$committed_mem"; then
+    fail_compare
+    rm -f "$tmp"
+    return 1
+  fi
+  # Through a temp file in .beads/ and rename only (the pre-commit hook's
+  # pattern): a failed refresh must never truncate the last good export.
+  # The trap is the backstop for death between mktemp and mv — a kill there
+  # must never leave a temp file for a later `git add -A` to sweep into a
+  # commit. A SIGKILL-stranded temp cannot be trapped; that residue is
+  # accepted (the capture gate recognizes the prefix as ledger litter).
+  local refresh_tmp
+  if ! refresh_tmp="$(mktemp .beads/.harness-export-XXXXXX)"; then
+    fail_refresh "mktemp failed"
+    rm -f "$tmp"
+    return 1
+  fi
+  _LEDGER_EXPORT_REFRESH_TMP="$refresh_tmp"
+  trap 'rm -f "$_LEDGER_EXPORT_REFRESH_TMP"' EXIT RETURN
+  if ! cat "$tmp" > "$refresh_tmp"; then
+    fail_refresh "write failed"
+    rm -f "$tmp" "$refresh_tmp"
+    trap - EXIT RETURN
+    _LEDGER_EXPORT_REFRESH_TMP=""
+    return 1
+  fi
+  if ! mv "$refresh_tmp" .beads/issues.jsonl; then
+    fail_refresh "rename failed"
+    rm -f "$tmp" "$refresh_tmp"
+    trap - EXIT RETURN
+    _LEDGER_EXPORT_REFRESH_TMP=""
+    return 1
+  fi
+  trap - EXIT RETURN
+  _LEDGER_EXPORT_REFRESH_TMP=""
   rm -f "$tmp"
-  echo "  ok    ledger export matches the committed file"
+  if [ "$fresh_mem" -gt 0 ] && [ "$committed_mem" -eq 0 ]; then
+    echo "  ok    ledger export: refreshed stale .beads/issues.jsonl from the live ledger ($changed line(s) changed, $fresh_mem memories restored)"
+    echo "        note: the committed file held no memories — that is the shape of bd's pre-commit plain rewrite, not ordinary drift."
+    return 0
+  fi
+  echo "  ok    ledger export: refreshed stale .beads/issues.jsonl from the live ledger ($changed line(s) changed)"
   return 0
 }
 
