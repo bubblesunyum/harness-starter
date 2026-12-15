@@ -87,6 +87,8 @@ step "shared opencode agents" python3 scripts/test-shared-agents.py
 step "context budget" python3 scripts/test-context-budget.py
 step "dashboard board regression" python3 scripts/test-dashboard-board.py
 step "dashboard switch regression" python3 scripts/test-dashboard-switch.py
+step "dashboard pull regression" python3 scripts/test-dashboard-pull.py
+step "dashboard pull page regression" node scripts/test-dashboard-pull.mjs
 step "one dashboard across projects" python3 scripts/test-dashboard-one-board.py
 step "dashboard polling regression" node scripts/test-dashboard-polling.mjs
 

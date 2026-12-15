@@ -68,6 +68,19 @@ The supported states are `gate`, `pulse`, `review`, `staging`, `commit`,
 path. The board lists detected dashboard peers; choose one to switch the current
 server to that checkout.
 
+## Pull button
+
+The header's pull button runs `git pull --rebase --no-autostash` in the
+viewed checkout — the branch's own tracking upstream, nothing else. It never
+stashes: the flag overrides `rebase.autoStash`, so a dirty tree fails loudly
+instead of being tucked away silently.
+
+A pull that stops on a conflict undoes itself: the server aborts the rebase
+it started and the checkout lands back where it was, with git's own text.
+If the abort itself fails, the note says so loudly, with the `git rebase
+--continue` / `git rebase --abort` commands to finish — the board offers no
+way to continue a rebase, so a failed undo never passes quietly.
+
 ## Configure it
 
 `dashboard.toml` is optional: without it, the board uses its standard run and

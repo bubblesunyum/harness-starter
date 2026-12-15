@@ -200,7 +200,8 @@
       header,
       .backlog,
       .board,
-      .harness {
+      .harness,
+      #pullNote {
         max-width: 856px;
         margin-inline: auto;
       }
@@ -1501,6 +1502,47 @@
       .runs button.failed i {
         background: var(--fail);
       }
+      /* display:flex above defeats hidden, so the live-only pull button
+         stays out of the frozen artifact until the live script reveals it. */
+      .runs button[hidden] {
+        display: none;
+      }
+      /* The dynamic run buttons live in #runs; display:contents keeps them
+         in the same strip as the static pull button beside them. */
+      #runs {
+        display: contents;
+      }
+      /* The pull result sits under the header: git's text on the left, kept
+         as written, and a dismiss button on the right — text selection must
+         not dismiss it, and keyboard readers need a real control. Edge to
+         edge with the column (no horizontal padding), and a bottom margin
+         matching the header's own 16px rhythm instead of piling onto it. */
+      #pullNote {
+        display: flex;
+        gap: 8px;
+        align-items: flex-start;
+        font-size: 12px;
+        color: var(--dim);
+        margin-bottom: 16px;
+      }
+      #pullText {
+        flex: 1;
+        min-width: 0;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+      #pullDismiss {
+        flex: none;
+      }
+      #pullNote.pull-ok {
+        color: var(--ok);
+      }
+      #pullNote.pull-fail {
+        color: var(--fail);
+      }
+      #pullNote[hidden] {
+        display: none;
+      }
       .run-note {
         font-size: 11.5px;
         color: var(--dim);
@@ -2245,8 +2287,12 @@
           <span class="tip" id="deployTip"></span>
         </span>
       </span>
-      <div class="runs" id="runs"></div>
+      <div class="runs">
+        <span id="runs"></span>
+        <button id="pullBtn" hidden title="pull --rebase the viewed checkout"><i></i><span id="pullLabel">pull</span></button>
+      </div>
     </header>
+    <div id="pullNote" hidden role="status"><span id="pullText"></span><button id="pullDismiss" class="mini" aria-label="dismiss pull result" title="dismiss">✕</button></div>
 
     <details class="panel backlog" id="backlog" hidden>
       <summary>
@@ -4986,6 +5032,66 @@
         }
       }
 
+      /* ---- pull note -------------------------------------------------------- */
+      /* Above the polling line, so the frozen artifact keeps it: draw() calls
+         drawPullNote(d) on every repaint, and the note is keyed on d.root —
+         two checkouts can share a display name, and only the root tells them
+         apart. */
+      let pullRoot = ''
+      let pullProject = ''
+      let pullBaseText = ''
+      let pullFailed = false
+      let pullTimer = 0
+      // The root last painted: the view moves with d.root, not the title.
+      let pullSeenRoot = ''
+      function showPullNote(text, project, root, ok) {
+        pullBaseText = text
+        pullProject = project || ''
+        pullRoot = root || ''
+        pullFailed = !ok
+        const namesOther = pullRoot && pullSeenRoot && pullRoot !== pullSeenRoot
+        $('pullText').textContent = namesOther && pullProject ? `${pullProject}: ${text}` : text
+        $('pullNote').classList.toggle('pull-ok', ok)
+        $('pullNote').classList.toggle('pull-fail', !ok)
+        $('pullNote').hidden = false
+      }
+      function clearPullNote() {
+        clearTimeout(pullTimer)
+        pullTimer = 0
+        pullRoot = ''
+        pullProject = ''
+        pullBaseText = ''
+        pullFailed = false
+        $('pullNote').hidden = true
+      }
+      /* The label follows the view: a failure for A shown while viewing B
+         names A, and loses the name on the way back. A success clears when
+         the view leaves its checkout, and the button's own dot goes with it —
+         it describes the other checkout now. */
+      function drawPullNote(d) {
+        const root = d && typeof d.root === 'string' ? d.root : ''
+        if (root && pullSeenRoot && root !== pullSeenRoot) {
+          const btn = $('pullBtn')
+          if (btn) {
+            btn.classList.remove('ok', 'failed')
+            if (!btn.disabled) btn.classList.remove('running')
+          }
+        }
+        if (root) pullSeenRoot = root
+        const note = $('pullNote')
+        if (!note || note.hidden) return
+        if (!pullFailed) {
+          if (pullRoot && root && pullRoot !== root) clearPullNote()
+          return
+        }
+        const text = $('pullText')
+        if (!text) return
+        text.textContent =
+          pullRoot && root && pullRoot !== root && pullProject
+            ? `${pullProject}: ${pullBaseText}`
+            : pullBaseText
+      }
+
       /* ---- polling ---------------------------------------------------------- */
       function draw(d) {
         // Before anything else: every run button on the page reads this.
@@ -5009,6 +5115,7 @@
         $('projectName').textContent = d.project
         drawGate(d)
         drawDeploy(d)
+        drawPullNote(d)
       }
 
       /* Monotonic draw generation: polls overlap and the switch's repaint can
@@ -5201,6 +5308,51 @@
         runStates[key].state = 'running'
         button.outerHTML = runButton(key)
         fetch('run/' + key, {method: 'POST'}).then(tick)
+      })
+
+      /* The header pull button: static markup beside #runs, revealed only here
+         so the frozen artifact never shows a dead control. A press runs
+         worktree/pull in the viewed checkout; the note under the header
+         carries the summary, with git's own text behind it. */
+      $('pullBtn').hidden = false
+      $('pullDismiss').addEventListener('click', clearPullNote)
+      $('pullBtn').addEventListener('click', async () => {
+        const btn = $('pullBtn')
+        const label = $('pullLabel')
+        if (btn.disabled) return
+        clearPullNote()
+        btn.disabled = true
+        btn.classList.remove('ok', 'failed')
+        btn.classList.add('running')
+        label.textContent = 'pulling…'
+        try {
+          const r = await (await fetch('worktree/pull', {method: 'POST', body: '{}'})).json()
+          btn.classList.remove('running')
+          // A result landing after a switch describes a checkout this button no
+          // longer stands for; the note names it instead.
+          if (!pullSeenRoot || !r.root || r.root === pullSeenRoot) btn.classList.add(r.ok ? 'ok' : 'failed')
+          if (r.ok) {
+            const lines = String(r.output || '').split('\n').filter((l) => l.trim())
+            const summary =
+              r.summary && String(r.summary).trim()
+                ? r.summary
+                : lines.length
+                  ? lines[lines.length - 1]
+                  : 'up to date'
+            showPullNote(summary, r.project, r.root, true)
+            clearTimeout(pullTimer)
+            pullTimer = setTimeout(clearPullNote, 6000)
+          } else {
+            showPullNote(r.error || 'pull failed', r.project, r.root, false)
+          }
+        } catch {
+          btn.classList.remove('running')
+          btn.classList.add('failed')
+          showPullNote('nothing is serving this page, so the pull did not go through', '', '', false)
+        } finally {
+          label.textContent = 'pull'
+          btn.disabled = false
+        }
       })
 
       tick()

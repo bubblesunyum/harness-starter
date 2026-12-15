@@ -1298,6 +1298,263 @@ def commit(message, amend):
     return {"ok": r.returncode == 0, "error": "" if r.returncode == 0 else (r.stderr or r.stdout).strip()[:300]}
 
 
+# The fixed pull this board runs. Nothing in a request reaches the command:
+# no argv slot, no cwd, no env value comes from the body. ROOT is read once,
+# so a board switch mid-pull changes neither the checkout pulled nor the
+# project named.
+#
+# A pull that stops on a conflict undoes itself: agents share the tree and
+# the board offers no way to continue a rebase, so one left mid-flight would
+# strand every other session. Only a rebase this pull started is ever
+# aborted — a pre-existing one refuses the pull instead.
+PULL_TIMEOUT = 120
+PULL_OUTPUT_CAP = 2000
+ABORT_TIMEOUT = 30
+# Git's refusal when someone else's rebase began during the fetch, after the
+# check on entry: that one is theirs, and aborting it would lose their work.
+FOREIGN_REBASE = re.compile(r"already a rebase-(?:merge|apply) directory")
+_pull_lock = threading.Lock()
+
+
+def _git_dir_path(root, name):
+    """The on-disk path for a git dir entry, resolved for linked worktrees.
+    Raises when git cannot say — answering False there could abort a rebase
+    this pull did not start."""
+    r = subprocess.run(["git", "rev-parse", "--git-path", name],
+                       capture_output=True, text=True, cwd=root, timeout=10)
+    got = (r.stdout or "").strip()
+    if r.returncode != 0 or not got:
+        raise RuntimeError(f"git rev-parse --git-path {name} failed: "
+                           f"{(r.stderr or r.stdout).strip()[:200]}")
+    path = Path(got)
+    return path if path.is_absolute() else root / path
+
+
+def _rebase_active(root):
+    """Whether a rebase is mid-flight in this checkout. Raises when the
+    state cannot be determined, so callers refuse or hold off instead of
+    guessing."""
+    for entry in ("rebase-merge", "rebase-apply"):
+        if _git_dir_path(root, entry).exists():
+            return True
+    return False
+
+
+def _trim_pull_text(text):
+    """Git's own text, capped. The end is what names the failure."""
+    text = (text or "").strip()
+    return text[-PULL_OUTPUT_CAP:] if len(text) > PULL_OUTPUT_CAP else text
+
+
+def _filter_pull_failure(text):
+    """Git's failure text minus the stale advice. `hint:` lines and
+    carriage-return progress (Rebasing (1/1)) tell the reader to --continue
+    a rebase the undo already removed, so they go; error, fatal and
+    CONFLICT lines stay. Falls back to the raw text when nothing remains."""
+    raw = (text or "").strip()
+    if not raw:
+        return ""
+    kept = []
+    for part in re.split(r"[\r\n]+", raw):
+        stripped = part.strip()
+        if not stripped:
+            continue
+        if stripped.startswith("hint:"):
+            continue
+        if re.match(r"Rebasing \(\d+/\d+\)", stripped):
+            continue
+        kept.append(stripped)
+    return "\n".join(kept) if kept else raw
+
+
+def _loud_mid_rebase(verb, detail, tail):
+    """The undo failed or was impossible: say the checkout is mid-rebase and
+    name both ways out, then git's own text."""
+    return {"ok": False, "output": "",
+            "error": (f"git pull {verb} and the undo failed ({detail}) — the checkout is "
+                      f"mid-rebase: resolve it with git rebase --continue or git rebase --abort.{tail}")}
+
+
+def _abort_rebase(root):
+    """Abort the rebase this pull left behind. Returns "" when it worked,
+    else the one-line detail for the loud message."""
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+    try:
+        r = subprocess.run(["git", "rebase", "--abort"], cwd=root,
+                           capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                           env=env, timeout=ABORT_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return "git rebase --abort timed out"
+    except OSError as e:
+        return f"git rebase --abort could not run: {e}"
+    if r.returncode != 0:
+        return (r.stderr or r.stdout).strip()[:300] or "git rebase --abort failed"
+    return ""
+
+
+def _abort_failed_error(verb, detail, tail, root):
+    """An abort that fails after the rebase is already gone is good news
+    with a noisy detail, not a checkout still mid-flight."""
+    try:
+        still = _rebase_active(root)
+    except Exception:
+        still = None
+    if still is False:
+        return {"ok": False, "output": "",
+                "error": (f"git pull {verb} and the undo failed ({detail}) — the checkout is "
+                          f"no longer mid-rebase.{tail}")}
+    return _loud_mid_rebase(verb, detail, tail)
+
+
+def _settle_pull_stop(root, combined, outcome):
+    """One path for a pull that failed or timed out after running. Aborts a
+    rebase it left behind and says the checkout is back where it was; reports
+    loudly instead when the state is unknown or the undo fails. A stale
+    index.lock from the kill surfaces as abort output — reported, never
+    deleted."""
+    verb = "stopped on a conflict" if outcome == "conflict" else f"timed out after {PULL_TIMEOUT}s"
+    cleaned = _filter_pull_failure(combined)
+    tail = ""
+    if cleaned:
+        tail = "\n" + cleaned
+    try:
+        active = _rebase_active(root)
+    except Exception as e:
+        return {"ok": False, "output": "",
+                "error": (f"git pull {verb} and the rebase state cannot be determined "
+                          f"({e}) — not aborting; check the checkout with git status.{tail}")}
+    if not active:
+        if outcome == "conflict":
+            return {"ok": False, "output": "", "error": cleaned or "git pull failed"}
+        return {"ok": False, "output": "",
+                "error": f"git pull timed out after {PULL_TIMEOUT}s and its process group was killed.{tail}"}
+    if FOREIGN_REBASE.search(combined):
+        return {"ok": False, "output": "",
+                "error": ("another rebase started in this checkout while the pull was fetching "
+                          f"— left alone, nothing was pulled.{tail}")}
+    # Clean rebase state on entry means this one is ours to undo.
+    detail = _abort_rebase(root)
+    if detail:
+        return _abort_failed_error(verb, detail, tail, root)
+    try:
+        still = _rebase_active(root)
+    except Exception as e:
+        return _loud_mid_rebase(verb, f"cannot confirm the abort worked: {e}", tail)
+    if still:
+        return _loud_mid_rebase(verb, "git rebase --abort reported success", tail)
+    undone = ("the pull was undone and the checkout is back where it was"
+              if outcome == "conflict" else
+              "its process group was killed; the pull was undone and "
+              "the checkout is back where it was")
+    head = (f"git pull stopped on a conflict; {undone}"
+            if outcome == "conflict" else
+            f"git pull timed out after {PULL_TIMEOUT}s; {undone}")
+    return {"ok": False, "output": "", "error": f"{head}.{tail}"}
+
+
+def _git_head(root):
+    """HEAD's sha, or "" when git cannot say."""
+    try:
+        r = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True,
+                           text=True, cwd=root, timeout=10)
+        head = (r.stdout or "").strip()
+        return head if r.returncode == 0 and head else ""
+    except Exception:
+        return ""
+
+
+def _pulled_count(root, before):
+    """Commits the pull brought in: upstream past `before`. None when git
+    cannot say, so the caller falls back to git's own last line."""
+    try:
+        r = subprocess.run(["git", "rev-list", "--count", before + "..@{upstream}"],
+                           capture_output=True, text=True, cwd=root, timeout=10)
+        return int((r.stdout or "").strip()) if r.returncode == 0 else None
+    except (Exception, ValueError):
+        return None
+
+
+def _last_pull_line(output):
+    """Git's last non-empty line, the fallback summary."""
+    lines = [line for line in (output or "").splitlines() if line.strip()]
+    return lines[-1].strip() if lines else ""
+
+
+def _pull_summary(root, before, output):
+    """The one line the page shows: up to date, or how many commits came
+    from upstream. Falls back to git's last line when the count fails."""
+    after = _git_head(root)
+    if before and after and before == after:
+        return "already up to date"
+    if before:
+        n = _pulled_count(root, before)
+        if n is not None:
+            return "pulled 1 commit" if n == 1 else f"pulled {n} commits"
+    return _last_pull_line(output) or "already up to date"
+
+
+def _with_identity(root, result):
+    """Tag a pull result with the checkout pulled, on every path."""
+    try:
+        name = sibling_name(str(root))
+    except (OSError, ValueError):
+        name = Path(root).name
+    return {**result, "project": name, "root": str(root)}
+
+
+def _pull_locked(root):
+    """The pull itself, without identity or the single-flight guard."""
+    try:
+        was_active = _rebase_active(root)
+    except Exception as e:
+        return {"ok": False, "output": "",
+                "error": (f"cannot tell whether a rebase is in progress: {e} "
+                          f"— refusing to pull rather than risk aborting one")}
+    if was_active:
+        return {"ok": False, "output": "",
+                "error": ("a rebase is already in progress — resolve it with "
+                          "git rebase --continue or git rebase --abort before pulling")}
+    before = _git_head(root)
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+    proc = subprocess.Popen(
+        ["git", "pull", "--rebase", "--no-autostash"],
+        cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        stdin=subprocess.DEVNULL, text=True, env=env,
+        start_new_session=True)
+    try:
+        out, err = proc.communicate(timeout=PULL_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        # git pull outlives a plain kill through its children, so the
+        # whole process group goes instead.
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        out, err = proc.communicate()
+        combined = _trim_pull_text(((out or "") + ("\n" if out and err else "") + (err or "")))
+        return _settle_pull_stop(root, combined, "timeout")
+    combined = _trim_pull_text(((out or "") + ("\n" if out and err else "") + (err or "")))
+    if proc.returncode == 0:
+        return {"ok": True, "output": combined, "error": "",
+                "summary": _pull_summary(root, before, combined)}
+    return _settle_pull_stop(root, combined, "conflict")
+
+
+def pull():
+    root = ROOT
+    if not _pull_lock.acquire(blocking=False):
+        return _with_identity(root, {"ok": False, "output": "",
+                                     "error": "a pull is already running"})
+    try:
+        try:
+            return _with_identity(root, _pull_locked(root))
+        except Exception as e:
+            return _with_identity(root, {"ok": False, "output": "",
+                                         "error": f"pull failed: {e}"[:300]})
+    finally:
+        _pull_lock.release()
+
+
 # The board's own writes: filing a bead, editing one, closing one, and
 # dragging one between lanes. Like the run table and the work-tree actions,
 # these run fixed `bd` invocations — nothing in a request reaches a shell, and
@@ -2151,6 +2408,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             data = read_json(self)
             if action == "commit":
                 result = commit(data.get("message", ""), bool(data.get("amend")))
+            elif action == "pull":
+                result = pull()
             else:
                 path = data.get("path", "")
                 if path not in worktree_paths():
