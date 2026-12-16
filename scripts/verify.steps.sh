@@ -91,6 +91,7 @@ step "dashboard pull regression" python3 scripts/test-dashboard-pull.py
 step "dashboard pull page regression" node scripts/test-dashboard-pull.mjs
 step "one dashboard across projects" python3 scripts/test-dashboard-one-board.py
 step "dashboard polling regression" node scripts/test-dashboard-polling.mjs
+step "dashboard stale regression" python3 scripts/test-dashboard-stale.py
 
 # A throwaway repo for the probe steps below: `fresh_probe || exit 1`, then
 # use $probe. Called bare, never captured — inside $(...) the EXIT trap would

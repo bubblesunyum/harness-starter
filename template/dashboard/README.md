@@ -70,16 +70,35 @@ server to that checkout.
 
 ## Pull button
 
-The header's pull button runs `git pull --rebase --no-autostash` in the
-viewed checkout — the branch's own tracking upstream, nothing else. It never
-stashes: the flag overrides `rebase.autoStash`, so a dirty tree fails loudly
-instead of being tucked away silently.
+The header's pull button runs `git pull --rebase --autostash` in the
+viewed checkout — the branch's own tracking upstream, nothing else. The
+explicit flag overrides `rebase.autoStash`, so a user's `false` cannot turn
+it off. Git stashes tracked edits, rebases, then reapplies them; the server
+writes no stash of its own, and `rebase --abort` reapplies the autostash
+itself. Untracked files are never stashed, so git refuses when one would be
+overwritten, and a tree that already holds unmerged files refuses the same
+way — both pass git's reason through with the tree untouched.
 
-A pull that stops on a conflict undoes itself: the server aborts the rebase
-it started and the checkout lands back where it was, with git's own text.
-If the abort itself fails, the note says so loudly, with the `git rebase
---continue` / `git rebase --abort` commands to finish — the board offers no
-way to continue a rebase, so a failed undo never passes quietly.
+A pull that stops on a commit conflict undoes itself: the server aborts the
+rebase it started and the checkout lands back where it was, with git's own
+text. If the abort itself fails, the note says so loudly, with the `git
+rebase --continue` / `git rebase --abort` commands to finish — the board
+offers no way to continue a rebase, so a failed undo never passes quietly.
+
+A landed pull can still leave the edits behind: git exits 0 while the
+reapplied edits clash. The server compares the stash entries before and after, so
+a new entry never reads as success. The note then says the pull worked and
+how many commits came, names the clashed files, and keeps a copy safe in
+git's stash: fix the marked files then `git stash drop`, or `git reset
+--hard` then `git stash pop` to retry. The same stash check runs after an
+abort and after a timeout; a timeout that leaves a dirty-before tree clean
+with no stash and no rebase says the changes may sit in a dangling stash
+(`git fsck --no-reflogs --lost-found`, or `git stash apply <sha>` from git's
+`Created autostash:` line).
+
+An `outdated` pulse means the page is newer than the server running it: the
+board still runs old code and needs a restart. The tip names the restart
+command, which kills the board's own port and starts a fresh one.
 
 ## Configure it
 

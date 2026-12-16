@@ -23,6 +23,7 @@ a readable file behind even when nothing is serving.
 """
 
 import datetime
+import hashlib
 import http.server
 import json
 import os
@@ -80,6 +81,54 @@ ROOT, HARNESS, harness_script = harness_paths.resolve(
 # fixtures) lives here — never in HARNESS (which is template/ when dispatched)
 # and never in a viewed project, which must gain no files.
 BOARD_ROOT = ROOT
+
+
+# The source this process loaded, stamped at import: content digests of this
+# file and the harness_paths beside it. The page is read from disk on every
+# load, so it can show buttons the running code cannot serve — state() reports
+# stale when the files on disk now differ. Re-digested only when mtime/size
+# changed; an unreadable file mid-save is not stale, ask again next build.
+# Never restarts on its own.
+_SOURCE_FILES = [Path(__file__).resolve(),
+                 Path(__file__).resolve().parent / "harness_paths.py"]
+_source_cache = {"stamps": None, "digest": None}
+
+
+def _source_stamps():
+    try:
+        return tuple((str(p), p.stat().st_mtime, p.stat().st_size)
+                     for p in _SOURCE_FILES)
+    except OSError:
+        return None
+
+
+def _digest_sources():
+    stamps = _source_stamps()
+    if stamps is None:
+        return None
+    if stamps == _source_cache["stamps"] and _source_cache["digest"] is not None:
+        return _source_cache["digest"]
+    try:
+        h = hashlib.sha256()
+        for p in _SOURCE_FILES:
+            h.update(Path(p).read_bytes())
+            h.update(b"\0")
+    except OSError:
+        return None
+    _source_cache["stamps"] = stamps
+    _source_cache["digest"] = h.hexdigest()
+    return _source_cache["digest"]
+
+
+_SOURCE_DIGEST = _digest_sources()
+
+
+def server_stale():
+    """Whether the source on disk differs from what this process loaded."""
+    current = _digest_sources()
+    if current is None or _SOURCE_DIGEST is None:
+        return False
+    return current != _SOURCE_DIGEST
 
 
 def _bd_prefix():
@@ -1227,6 +1276,10 @@ def state(fast=False):
         # peer switch and repaints only once the rebuild has landed there.
         "root": str(ROOT),
         "project": project_name(),
+        # The running code's own freshness: stale when the source on disk now
+        # differs from what this process loaded. Absent on old servers, which
+        # is itself the signal the page reads as outdated.
+        "server": {"stale": server_stale()},
         "git": git,
         "ledger": ledger,
         "worktree": worktree_state(),
@@ -1303,10 +1356,18 @@ def commit(message, amend):
 # so a board switch mid-pull changes neither the checkout pulled nor the
 # project named.
 #
-# A pull that stops on a conflict undoes itself: agents share the tree and
-# the board offers no way to continue a rebase, so one left mid-flight would
-# strand every other session. Only a rebase this pull started is ever
+# Explicit --autostash so a user's rebase.autoStash=false cannot turn it off:
+# git tucks tracked edits away, rebases, then puts them back. No stash of our
+# own is written or popped — rebase --abort reapplies the autostash itself.
+# A pull that stops on a commit conflict undoes itself: agents share the tree
+# and the board offers no way to continue a rebase, so one left mid-flight
+# would strand every other session. Only a rebase this pull started is ever
 # aborted — a pre-existing one refuses the pull instead.
+#
+# A landed pull can still leave the edits behind: git exits 0 while the
+# autostash reapply clashes, so the stash set is compared before and after —
+# state, not wording — and a new entry never reads as success. A pop elsewhere
+# only shrinks the set, so it never counts as new.
 PULL_TIMEOUT = 120
 PULL_OUTPUT_CAP = 2000
 ABORT_TIMEOUT = 30
@@ -1338,6 +1399,74 @@ def _rebase_active(root):
         if _git_dir_path(root, entry).exists():
             return True
     return False
+
+
+def _stash_ids(root):
+    """The stash commits git's own autostash left. Anything another session
+    stashes by hand mid-pull is theirs, and telling this reader to pop it
+    would be wrong. Raises when git fails, so a torn read is never mistaken
+    for an empty stash."""
+    r = subprocess.run(["git", "stash", "list", "--format=%H %gs"],
+                       capture_output=True, text=True, cwd=root, timeout=10)
+    if r.returncode != 0:
+        raise RuntimeError(f"git stash list failed: "
+                           f"{(r.stderr or r.stdout or '').strip()[:200]}")
+    entries = (line.split(" ", 1) for line in (r.stdout or "").splitlines() if line.strip())
+    return {entry[0] for entry in entries if entry[1:] == ["autostash"]}
+
+
+def _new_stash_entries(root, stash_before):
+    """Stash commits present now that were absent before. A pop by
+    another session only removes entries, so it never counts as new."""
+    return _stash_ids(root) - (stash_before or set())
+
+
+def _stash_note():
+    """The one sentence naming where the edits went, shared by every
+    branch that leaves them in the stash."""
+    return " Your uncommitted changes are in the stash; `git stash pop` brings them back."
+
+
+def _unmerged_files(root):
+    """Files with unresolved conflicts, named in the reapply message."""
+    try:
+        r = subprocess.run(["git", "diff", "--name-only", "--diff-filter=U"],
+                           capture_output=True, text=True, cwd=root, timeout=10)
+        return [l for l in (r.stdout or "").splitlines() if l.strip()] \
+            if r.returncode == 0 else []
+    except Exception:
+        return []
+
+
+def _tracked_edits(root):
+    """Whether tracked files hold uncommitted changes. Untracked files
+    never ride the autostash, so they are excluded with
+    --untracked-files=no. Raises when git fails, like the stash reads."""
+    r = subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"],
+                       capture_output=True, text=True, cwd=root, timeout=10)
+    if r.returncode != 0:
+        raise RuntimeError(f"git status failed: "
+                           f"{(r.stderr or r.stdout or '').strip()[:200]}")
+    return bool((r.stdout or "").strip())
+
+
+def _reapply_conflict_error(root, head_before):
+    """A landed pull whose edits clashed on reapply. Short lines: what
+    landed, which files clash, the copy in the stash, the two commands.
+    Git's own paragraph repeats the same advice, so it stays out."""
+    n = _pulled_count(root, head_before) if head_before else None
+    landed = f"pulled {n} commit{'s' if n != 1 else ''}" if n else "the pull landed"
+    files = _unmerged_files(root)
+    if files:
+        listed = ", ".join(files)
+        return {"ok": False, "output": "",
+                "error": (f"{landed}, but your uncommitted changes clashed in {listed}.\n"
+                          f"A copy is safe in git's stash.\n"
+                          f"Resolve the marked files then `git stash drop`,\n"
+                          f"or `git reset --hard` then `git stash pop` to retry.")}
+    return {"ok": False, "output": "",
+            "error": (f"{landed}, but your uncommitted changes are in the stash.\n"
+                      f"`git stash pop` brings them back.")}
 
 
 def _trim_pull_text(text):
@@ -1392,9 +1521,23 @@ def _abort_rebase(root):
     return ""
 
 
-def _abort_failed_error(verb, detail, tail, root):
+def _stash_check_error(verb, e):
+    """Git failed while comparing the stash: never a success, only the
+    reason and where to look by hand."""
+    return {"ok": False, "output": "",
+            "error": (f"git pull {verb}, but the stash could not be checked ({e}); "
+                      f"see git stash list.")}
+
+
+def _abort_failed_error(verb, detail, tail, root, stash_before=None):
     """An abort that fails after the rebase is already gone is good news
-    with a noisy detail, not a checkout still mid-flight."""
+    with a noisy detail, not a checkout still mid-flight. A kept autostash
+    is named either way, so the edits are never silently left in the stash."""
+    try:
+        new = _new_stash_entries(root, stash_before)
+    except Exception as e:
+        return _stash_check_error(f"{verb} and the undo failed ({detail})", e)
+    note = _stash_note() if new else ""
     try:
         still = _rebase_active(root)
     except Exception:
@@ -1402,54 +1545,128 @@ def _abort_failed_error(verb, detail, tail, root):
     if still is False:
         return {"ok": False, "output": "",
                 "error": (f"git pull {verb} and the undo failed ({detail}) — the checkout is "
-                          f"no longer mid-rebase.{tail}")}
-    return _loud_mid_rebase(verb, detail, tail)
+                          f"no longer mid-rebase.{note}{tail}")}
+    if still is None:
+        return {"ok": False, "output": "",
+                "error": (f"git pull {verb} and the undo failed ({detail}) — the rebase state "
+                          f"cannot be determined, so the checkout may still be mid-rebase: "
+                          f"resolve it with git rebase --continue or git rebase --abort.{note}{tail}")}
+    return _loud_mid_rebase(verb, detail, tail + note if note else tail)
 
 
-def _settle_pull_stop(root, combined, outcome):
-    """One path for a pull that failed or timed out after running. Aborts a
-    rebase it left behind and says the checkout is back where it was; reports
-    loudly instead when the state is unknown or the undo fails. A stale
-    index.lock from the kill surfaces as abort output — reported, never
-    deleted."""
-    verb = "stopped on a conflict" if outcome == "conflict" else f"timed out after {PULL_TIMEOUT}s"
-    cleaned = _filter_pull_failure(combined)
-    tail = ""
-    if cleaned:
-        tail = "\n" + cleaned
+def _settle_unknown(verb, tail, root, stash_before, e):
+    """The rebase state cannot be read: not aborting, but still naming a
+    kept autostash."""
     try:
-        active = _rebase_active(root)
+        new = _new_stash_entries(root, stash_before)
+    except Exception as e2:
+        return _stash_check_error(verb, e2)
+    note = _stash_note() if new else ""
+    return {"ok": False, "output": "",
+            "error": (f"git pull {verb} and the rebase state cannot be determined "
+                      f"({e}) — not aborting; check the checkout with git status.{note}{tail}")}
+
+
+def _settle_idle(root, combined, outcome, verb, tail, cleaned, stash_before,
+                 dirty_before, head_before):
+    """No rebase mid-flight: a conflict is either a kept autostash or
+    git's own refusal, and a timeout either kept the stash, dangled it,
+    or just died."""
+    try:
+        after = _stash_ids(root)
     except Exception as e:
+        return _stash_check_error(verb, e)
+    new = after - (stash_before or set())
+    if outcome == "conflict":
+        if new:
+            return _reapply_conflict_error(root, head_before)
+        return {"ok": False, "output": "", "error": cleaned or "git pull failed"}
+    if new:
         return {"ok": False, "output": "",
-                "error": (f"git pull {verb} and the rebase state cannot be determined "
-                          f"({e}) — not aborting; check the checkout with git status.{tail}")}
-    if not active:
-        if outcome == "conflict":
-            return {"ok": False, "output": "", "error": cleaned or "git pull failed"}
-        return {"ok": False, "output": "",
-                "error": f"git pull timed out after {PULL_TIMEOUT}s and its process group was killed.{tail}"}
+                "error": (f"git pull timed out after {PULL_TIMEOUT}s; its process group was "
+                          f"killed.{_stash_note()}{tail}")}
+    # A kill can land after the autostash was created but before rebase
+    # state records it: tracked edits before, clean now, no stash and no
+    # rebase means the edits may sit in a dangling commit.
+    if dirty_before:
+        try:
+            now_dirty = _tracked_edits(root)
+        except Exception as e:
+            return _stash_check_error(verb, e)
+        if not now_dirty:
+            m = re.search(r"Created autostash:\s*([0-9a-f]{7,40})", combined or "")
+            hint = (f" If git's output shows 'Created autostash: {m.group(1)}', "
+                    f"`git stash apply {m.group(1)}` restores them.") if m else ""
+            return {"ok": False, "output": "",
+                    "error": (f"git pull timed out after {PULL_TIMEOUT}s; its process group was killed. "
+                              f"The tree was dirty before and is clean now with no autostash entry and no "
+                              f"rebase active — your changes may be in a dangling stash. Run "
+                              f"`git fsck --no-reflogs --lost-found` to find them.{hint}{tail}")}
+    return {"ok": False, "output": "",
+            "error": f"git pull timed out after {PULL_TIMEOUT}s and its process group was killed.{tail}"}
+
+
+def _settle_live(root, combined, outcome, verb, tail, stash_before):
+    """A rebase is mid-flight: someone else's is left alone, ours is
+    aborted (which reapplies the autostash itself)."""
     if FOREIGN_REBASE.search(combined):
+        try:
+            new = _new_stash_entries(root, stash_before)
+        except Exception as e:
+            return _stash_check_error(verb, e)
+        note = _stash_note() if new else ""
         return {"ok": False, "output": "",
                 "error": ("another rebase started in this checkout while the pull was fetching "
-                          f"— left alone, nothing was pulled.{tail}")}
+                          f"— left alone, nothing was pulled.{note}{tail}")}
     # Clean rebase state on entry means this one is ours to undo.
     detail = _abort_rebase(root)
     if detail:
-        return _abort_failed_error(verb, detail, tail, root)
+        return _abort_failed_error(verb, detail, tail, root, stash_before)
     try:
         still = _rebase_active(root)
     except Exception as e:
-        return _loud_mid_rebase(verb, f"cannot confirm the abort worked: {e}", tail)
+        try:
+            new = _new_stash_entries(root, stash_before)
+        except Exception as e2:
+            return _stash_check_error(verb, e2)
+        note = _stash_note() if new else ""
+        return _loud_mid_rebase(verb, f"cannot confirm the abort worked: {e}", tail + note if note else tail)
     if still:
-        return _loud_mid_rebase(verb, "git rebase --abort reported success", tail)
-    undone = ("the pull was undone and the checkout is back where it was"
-              if outcome == "conflict" else
-              "its process group was killed; the pull was undone and "
-              "the checkout is back where it was")
-    head = (f"git pull stopped on a conflict; {undone}"
-            if outcome == "conflict" else
-            f"git pull timed out after {PULL_TIMEOUT}s; {undone}")
-    return {"ok": False, "output": "", "error": f"{head}.{tail}"}
+        try:
+            new = _new_stash_entries(root, stash_before)
+        except Exception as e:
+            return _stash_check_error(verb, e)
+        note = _stash_note() if new else ""
+        return _loud_mid_rebase(verb, "git rebase --abort reported success", tail + note if note else tail)
+    try:
+        new = _new_stash_entries(root, stash_before)
+    except Exception as e:
+        return _stash_check_error(verb, e)
+    if new:
+        return {"ok": False, "output": "",
+                "error": (f"git pull {verb}; the rebase was aborted.{_stash_note()}{tail}")}
+    killed = "its process group was killed; " if outcome == "timeout" else ""
+    return {"ok": False, "output": "",
+            "error": f"git pull {verb}; {killed}the pull was undone and the checkout is back where it was.{tail}"}
+
+
+def _settle_pull_stop(root, combined, outcome, stash_before=None, dirty_before=False,
+                      head_before=""):
+    """One path for a pull that failed or timed out after running, split
+    by rebase state: unknown, idle, or live. A kept autostash is named
+    and never called back-where-it-was. A stale index.lock from the kill
+    surfaces as abort output — reported, never deleted."""
+    verb = "stopped on a conflict" if outcome == "conflict" else f"timed out after {PULL_TIMEOUT}s"
+    cleaned = _filter_pull_failure(combined)
+    tail = f"\n{cleaned}" if cleaned else ""
+    try:
+        active = _rebase_active(root)
+    except Exception as e:
+        return _settle_unknown(verb, tail, root, stash_before, e)
+    if not active:
+        return _settle_idle(root, combined, outcome, verb, tail, cleaned, stash_before,
+                            dirty_before, head_before)
+    return _settle_live(root, combined, outcome, verb, tail, stash_before)
 
 
 def _git_head(root):
@@ -1515,14 +1732,26 @@ def _pull_locked(root):
                 "error": ("a rebase is already in progress — resolve it with "
                           "git rebase --continue or git rebase --abort before pulling")}
     before = _git_head(root)
+    try:
+        stash_before = _stash_ids(root)
+    except Exception as e:
+        return {"ok": False, "output": "",
+                "error": (f"cannot check the stash before pulling: {e} — refusing to pull; "
+                          f"see git stash list")}
+    try:
+        dirty_before = _tracked_edits(root)
+    except Exception as e:
+        return {"ok": False, "output": "",
+                "error": (f"cannot check tracked edits before pulling: {e} — refusing to pull")}
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
     proc = subprocess.Popen(
-        ["git", "pull", "--rebase", "--no-autostash"],
+        ["git", "pull", "--rebase", "--autostash"],
         cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         stdin=subprocess.DEVNULL, text=True, env=env,
         start_new_session=True)
     try:
         out, err = proc.communicate(timeout=PULL_TIMEOUT)
+        timed_out = False
     except subprocess.TimeoutExpired:
         # git pull outlives a plain kill through its children, so the
         # whole process group goes instead.
@@ -1531,13 +1760,23 @@ def _pull_locked(root):
         except OSError:
             pass
         out, err = proc.communicate()
-        combined = _trim_pull_text(((out or "") + ("\n" if out and err else "") + (err or "")))
-        return _settle_pull_stop(root, combined, "timeout")
+        # A pull that finished in the moment before the kill did land.
+        timed_out = proc.returncode != 0
     combined = _trim_pull_text(((out or "") + ("\n" if out and err else "") + (err or "")))
     if proc.returncode == 0:
+        try:
+            new = _new_stash_entries(root, stash_before)
+        except Exception as e:
+            return _stash_check_error("landed", e)
+        if new:
+            return _reapply_conflict_error(root, before)
+        summary = _pull_summary(root, before, combined)
+        if dirty_before and summary.startswith("pulled"):
+            summary += ", your uncommitted changes are back"
         return {"ok": True, "output": combined, "error": "",
-                "summary": _pull_summary(root, before, combined)}
-    return _settle_pull_stop(root, combined, "conflict")
+                "summary": summary}
+    return _settle_pull_stop(root, combined, "timeout" if timed_out else "conflict",
+                             stash_before, dirty_before, before)
 
 
 def pull():
@@ -2301,11 +2540,76 @@ _last_poll = {"at": time.monotonic()}
 # `down` there still reaches it. Every exit that isn't ctrl-c happens away
 # from the `serve` block's `finally`, and a claim file left behind after the
 # process is gone makes the next `up` report a dashboard that isn't there.
-_bound_port = {"port": None, "claim": None, "identity": None}
+_bound_port = {"port": None, "claim": None, "identity": None, "persist": False}
+
+# True once shutdown has started: the refresher must not put the claim back
+# after the shutdown unlink, which would resurrect a board that just left.
+_shutting = {"down": False}
+# Held across the restore's check and write, and across the shutdown's flag:
+# otherwise a restore already past its check writes the claim back after the
+# unlink.
+# Reentrant, because SIGTERM runs shutdown() on whatever the main thread holds.
+_claim_lock = threading.RLock()
+
+
+def claim_payload():
+    """This board's claim body: the launch identity plus its persist flag."""
+    identity = _bound_port.get("identity") or {}
+    return {**identity, "persist": bool(_bound_port.get("persist"))}
+
+
+def _write_claim_atomically(claim, payload):
+    """Write the claim via a beside-temp plus os.replace, so a crash
+    mid-write leaves a torn temp, never a torn claim."""
+    tmp = f"{claim}.tmp-{os.getpid()}"
+    Path(tmp).write_text(json.dumps(payload))
+    os.replace(tmp, claim)
+
+
+def publish_claim():
+    """Serve's bind: overwrite the claim, loudly on failure."""
+    port = _bound_port.get("port")
+    claim = _bound_port.get("claim")
+    if port is None or claim is None:
+        return
+    if _shutting["down"]:
+        return
+    try:
+        _write_claim_atomically(claim, claim_payload())
+    except OSError as e:
+        print(f"dashboard: cannot publish claim {claim}: {e}", file=sys.stderr)
+
+
+def restore_claim():
+    """The refresher's repair: only when the file is missing, empty, or
+    unparseable. A parseable file — anyone's — is left alone."""
+    with _claim_lock:
+        port = _bound_port.get("port")
+        claim = _bound_port.get("claim")
+        if port is None or claim is None:
+            return
+        if _shutting["down"]:
+            return
+        try:
+            text = Path(claim).read_text()
+        except OSError:
+            text = ""
+        if text.strip():
+            try:
+                json.loads(text)
+                return
+            except ValueError:
+                pass
+        try:
+            _write_claim_atomically(claim, claim_payload())
+        except OSError:
+            pass
 
 
 def shutdown(reason, code=0):
     """Leave, releasing the port claim on the way out."""
+    with _claim_lock:
+        _shutting["down"] = True
     claim = _bound_port["claim"]
     if claim is not None:
         Path(claim).unlink(missing_ok=True)
@@ -2331,6 +2635,11 @@ def refresher():
             # Warmed here, off-request, so /dashboards only ever reads the
             # cache — port probes and directory scans never run in a request.
             cached_peers()
+            # macOS cleans /tmp under a long-lived board, taking the claim `down`
+            # reads with it while the server is still serving. Put this board's
+            # own file back when it is missing, empty, or torn — never
+            # overwriting a parseable claim.
+            restore_claim()
         except Exception as e:
             # A build that throws leaves the last good snapshot up rather than
             # blanking the board. Said out loud, because a dashboard quietly
@@ -2406,14 +2715,30 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if self.path.startswith("/worktree/"):
             action = self.path[len("/worktree/"):].split("?")[0]
             data = read_json(self)
-            if action == "commit":
-                result = commit(data.get("message", ""), bool(data.get("amend")))
-            elif action == "pull":
+            if action == "pull":
+                # The pull takes no arguments: its body is ignored, so a
+                # non-object there stays a pull like /beads/ stays strict.
                 result = pull()
+            elif not isinstance(data, dict):
+                result = {"ok": False, "error": "bad request"}
+            elif action == "commit":
+                result = commit(data.get("message", ""), bool(data.get("amend")))
+            elif action not in ("stage", "unstage", "revert", "reveal", "vscode"):
+                # The action is judged before the path: an unknown action is a
+                # 404 whatever the path says, so an old page's new button reads
+                # as unknown rather than as a vanished file.
+                return self.send_error(404)
             else:
                 path = data.get("path", "")
+                if not isinstance(path, str):
+                    path = ""
                 if path not in worktree_paths():
-                    result = {"ok": False, "error": "not a pending change"}
+                    # Plain words, not a code: the row is gone because the tree
+                    # moved under the board, and the next refresh repaints it.
+                    label = path or "that path"
+                    result = {"ok": False, "error": (
+                        f"{label} has no uncommitted changes any more — "
+                        "the board will catch up on its next refresh")}
                 elif action == "stage":
                     stage_file(path)
                     result = {"ok": True}
@@ -2428,8 +2753,6 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 elif action == "vscode":
                     open_in_vscode(path)
                     result = {"ok": True}
-                else:
-                    return self.send_error(404)
             self.send_json(result)
             touch()
             return
@@ -3525,7 +3848,8 @@ def main():
         persist = os.environ.get("DASHBOARD_PERSIST") == "1"
         identity = {"root": str(ROOT), "pid": os.getpid(), "token": os.urandom(16).hex()}
         _bound_port["identity"] = identity
-        claim_file(port).write_text(json.dumps({**identity, "persist": persist}))
+        _bound_port["persist"] = persist
+        publish_claim()
         # `down` sends SIGTERM, whose default disposition kills the process
         # outright — past the `finally` below, leaving the claim file behind.
         signal.signal(signal.SIGTERM, lambda *_: shutdown("stopped"))
@@ -3539,6 +3863,10 @@ def main():
         except KeyboardInterrupt:
             print("\nstopped")
         finally:
+            # Flagged first: the refresher must not put the claim back after
+            # this unlink, which would resurrect a board that just stopped.
+            with _claim_lock:
+                _shutting["down"] = True
             claim = _bound_port["claim"]
             if claim is not None:
                 Path(claim).unlink(missing_ok=True)

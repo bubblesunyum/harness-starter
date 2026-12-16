@@ -11,6 +11,12 @@ const page = readFileSync(new URL('../template/dashboard/index.html', import.met
 // its own dismiss control under the header.
 assert.match(page, /<button[^>]*id="pullBtn"[^>]*hidden/)
 assert.match(page, /<button[^>]*id="pullBtn"[^>]*><i><\/i>/)
+// The button names the autostash contract: stash, rebase, reapply, and
+// what each kind of conflict does.
+const pullBtnTag = page.match(/<button[^>]*id="pullBtn"[^>]*>/)[0]
+assert.match(pullBtnTag, /stash/i)
+assert.match(pullBtnTag, /rebase/i)
+assert.match(pullBtnTag, /reapply/i)
 assert.match(page, /<div[^>]*id="pullNote"[^>]*role="status"/)
 assert.match(page, /<span id="pullText"><\/span>/)
 assert.match(page, /id="pullDismiss"[^>]*aria-label="dismiss pull result"/)
@@ -55,6 +61,27 @@ const liveStart = page.indexOf("      $('pullBtn').hidden = false", polling)
 const liveEnd = page.indexOf('\n      tick()', liveStart)
 assert.ok(liveStart > 0 && liveEnd > liveStart)
 const liveSource = page.slice(liveStart, liveEnd)
+// Outdated helpers live below the polling line with the live script, so the
+// frozen artifact (everything up to the polling line) carries no outdated
+// claim. The pull press and the pulse share the one isOutdated helper, and
+// the missing-key case has its own needsRestartToPull; one
+// noteOutdatedPull shows the note on both outdated paths.
+const outdatedStart = page.indexOf('/* ---- outdated board')
+const outdatedEnd = page.indexOf('/* A dropped poll', outdatedStart)
+assert.ok(outdatedStart > 0 && outdatedEnd > outdatedStart)
+const outdatedSource = page.slice(outdatedStart, outdatedEnd)
+assert.ok(outdatedSource.includes('function isOutdated(d)'))
+assert.ok(outdatedSource.includes('function needsRestartToPull(d)'))
+assert.ok(outdatedSource.includes('function noteOutdatedPull(btn, project, root)'))
+assert.ok(liveSource.includes("needsRestartToPull(lastLedger)"), 'the no-POST path uses the missing-key helper')
+assert.ok(liveSource.includes("await noteOutdatedPull(btn, '', '')"), 'the no-POST path shares the outdated note')
+assert.ok(liveSource.includes('await noteOutdatedPull(btn, r.project, r.root)'), 'a rootless reply shares the outdated note')
+// The poll awaits the outdated tip but never lets a slow /identity write
+// after a newer draw: the generation guard drops the late write.
+assert.ok(page.includes('const html = await outdatedTip()'), 'the tip resolves inside the poll')
+assert.ok(page.includes('tipGen !== drawGen'), 'a late tip never lands after a newer draw')
+assert.ok(!page.slice(0, page.indexOf('/* ---- polling ---')).includes('outdated'),
+  'the frozen artifact must not claim to be outdated')
 
 function makeEl() {
   const classes = new Set()
@@ -94,10 +121,21 @@ function setup() {
   let pending = null
   const timers = new Map()
   let nextTimer = 1
+  let identityCalls = 0
+  let identityRoot = '/a'
+  let identityShouldFail = false
   const ctx = vm.createContext({
     $,
+    location: {port: '7123'},
+    esc: (s) => String(s).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;'),
+    lastLedger: null,
     fetch(url, opts) {
       fetches.push({url, opts})
+      if (url === 'identity') {
+        identityCalls++
+        if (identityShouldFail) return Promise.reject(new Error('no identity'))
+        return Promise.resolve({json: async () => ({root: identityRoot, pid: 1, token: 't'})})
+      }
       assert.equal(url, 'worktree/pull')
       return pending()
     },
@@ -105,11 +143,15 @@ function setup() {
     clearTimeout(id) { timers.delete(id) },
   })
   vm.runInContext(noteSource, ctx)
+  vm.runInContext(outdatedSource, ctx)
   vm.runInContext(liveSource, ctx)
   const flush = async () => { for (let i = 0; i < 30; i++) await new Promise((r) => setImmediate(r)) }
   const respond = (resolve, payload) => resolve({json: async () => payload})
   return {nodes, $, ctx, fetches, timers, flush, respond,
-    get pending() { return pending }, set pending(v) { pending = v }}
+    get pending() { return pending }, set pending(v) { pending = v },
+    get identityCalls() { return identityCalls },
+    set identityRoot(v) { identityRoot = v },
+    set identityShouldFail(v) { identityShouldFail = v }}
 }
 
 const noteText = (s) => s.nodes.pullText.textContent
@@ -259,4 +301,120 @@ const B = {project: 'B', root: '/b'}
   assert.equal(s.nodes.pullNote.hidden, true, 'a success clears itself')
 }
 
+// Outdated: a missing server key means old code that can't pull yet, so a
+// press never POSTs worktree/pull and names the restart instead. Merely stale
+// still POSTs. An old server's reply without a root field reads the same way,
+// never as the raw error.
+{
+  // One small helper decides outdated: missing key or stale true.
+  assert.equal(vm.runInContext('isOutdated({})', setup().ctx), true)
+  assert.equal(vm.runInContext('isOutdated({server: {stale: true}})', setup().ctx), true)
+  assert.equal(vm.runInContext('isOutdated({server: {stale: false}})', setup().ctx), false)
+  // The missing-key case alone decides the restart: stale still pulls.
+  assert.equal(vm.runInContext('needsRestartToPull({})', setup().ctx), true)
+  assert.equal(vm.runInContext('needsRestartToPull({server: {stale: true}})', setup().ctx), false)
+  assert.equal(vm.runInContext('needsRestartToPull({server: {stale: false}})', setup().ctx), false)
+  assert.equal(vm.runInContext('needsRestartToPull(null)', setup().ctx), false)
+}
+{
+  const s = setup()
+  s.ctx.lastLedger = {root: '/a', project: 'A'}
+  s.ctx.drawPullNote({root: '/a', project: 'A'})
+  s.nodes.pullBtn.fire('click')
+  await s.flush()
+  assert.ok(!s.fetches.some((f) => f.url === 'worktree/pull'), 'a missing key never POSTs a pull')
+  assert.ok(noteVisible(s))
+  assert.match(noteText(s), /running old code that can't pull yet/)
+  assert.match(noteText(s), /scripts\/harness dashboard --port 7123/)
+}
+{
+  // Merely stale still POSTs: the running code may well support it.
+  const s = setup()
+  s.ctx.lastLedger = {root: '/a', project: 'A', server: {stale: true}}
+  s.ctx.drawPullNote({root: '/a', project: 'A'})
+  let resolve
+  s.pending = () => new Promise((r) => { resolve = r })
+  s.nodes.pullBtn.fire('click')
+  await Promise.resolve()
+  assert.ok(s.fetches.some((f) => f.url === 'worktree/pull'), 'a stale board still POSTs')
+  s.respond(resolve, {ok: true, project: 'A', root: '/a', output: 'ok', summary: 'already up to date'})
+  await s.flush()
+  assert.equal(noteText(s), 'already up to date')
+}
+{
+  // A reply without a root field is an old server: the same outdated note,
+  // never the raw error.
+  const s = setup()
+  s.ctx.lastLedger = {root: '/a', project: 'A', server: {stale: true}}
+  s.ctx.drawPullNote({root: '/a', project: 'A'})
+  let resolve
+  s.pending = () => new Promise((r) => { resolve = r })
+  s.nodes.pullBtn.fire('click')
+  s.respond(resolve, {ok: false, error: 'not a pending change'})
+  await s.flush()
+  assert.ok(noteVisible(s))
+  assert.match(noteText(s), /running old code that can't pull yet/)
+  assert.doesNotMatch(noteText(s), /not a pending change/)
+}
+{
+  // Quoting: a root with a space and a single quote is shell-quoted.
+  const quoting = setup()
+  quoting.identityRoot = "/tmp/a b'c"
+  quoting.ctx.lastLedger = {root: '/a', project: 'A'}
+  quoting.ctx.drawPullNote({root: '/a', project: 'A'})
+  quoting.nodes.pullBtn.fire('click')
+  await quoting.flush()
+  assert.ok(quoting.identityCalls === 1)
+  assert.ok(noteText(quoting).includes('/tmp/a b'))
+  assert.ok(noteText(quoting).includes("'\\''"), 'a single quote is shell-escaped')
+}
+
+{
+  // A not-ok reply after a landed pull (reapply clash) still reads as a
+  // failure: the note persists across repaints and gains the prefix away
+  // from its checkout, like any other failure.
+  const s = setup()
+  s.ctx.drawPullNote(A)
+  let resolve
+  s.pending = () => new Promise((r) => { resolve = r })
+  s.nodes.pullBtn.fire('click')
+  const err = 'pulled 2 commits, but your uncommitted changes clashed in file.txt.\n' +
+    "A copy is safe in git's stash.\n" +
+    'Resolve the marked files then `git stash drop`,\n' +
+    'or `git reset --hard` then `git stash pop` to retry.'
+  s.respond(resolve, {ok: false, project: 'A', root: '/a', error: err})
+  await s.flush()
+  assert.ok(noteVisible(s), 'a landed-but-clashed pull shows its note')
+  assert.equal(noteText(s), err)
+  assert.ok(s.nodes.pullNote.classList.contains('pull-fail'), 'a landed not-ok reads as failure')
+  assert.ok(s.nodes.pullBtn.classList.contains('failed'))
+  s.ctx.drawPullNote(A)
+  s.ctx.drawPullNote(A)
+  assert.ok(noteVisible(s), 'a reapply failure persists across repaints')
+  s.ctx.drawPullNote(B)
+  assert.equal(noteText(s), `A: ${err}`, 'a reapply failure prefixes away from its checkout')
+  s.ctx.drawPullNote(A)
+  assert.equal(noteText(s), err, 'switching back drops the prefix')
+}
+
+{
+  // A dirty success carries the edits-back summary and still self-clears.
+  const s = setup()
+  s.ctx.drawPullNote(A)
+  let resolve
+  s.pending = () => new Promise((r) => { resolve = r })
+  s.nodes.pullBtn.fire('click')
+  s.respond(resolve, {ok: true, project: 'A', root: '/a', output: 'ok',
+    summary: 'pulled 2 commits, your uncommitted changes are back'})
+  await s.flush()
+  assert.ok(noteVisible(s))
+  assert.equal(noteText(s), 'pulled 2 commits, your uncommitted changes are back')
+  assert.ok(s.nodes.pullBtn.classList.contains('ok'))
+  assert.equal(s.timers.size, 1)
+  const [{fn}] = [...s.timers.values()]
+  fn()
+  assert.equal(s.nodes.pullNote.hidden, true, 'a dirty success still clears itself')
+}
+
 console.log('dashboard pull page: reveal, busy, failure persistence, switch prefixes, button reset, summary and self-clear passed')
+console.log('dashboard pull outdated: missing key blocks the POST, stale still pulls, rootless replies and quoting passed')

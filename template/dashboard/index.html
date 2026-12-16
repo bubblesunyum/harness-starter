@@ -2289,7 +2289,7 @@
       </span>
       <div class="runs">
         <span id="runs"></span>
-        <button id="pullBtn" hidden title="pull --rebase the viewed checkout"><i></i><span id="pullLabel">pull</span></button>
+        <button id="pullBtn" hidden title="pull --rebase --autostash the viewed checkout: stashes tracked edits, rebases, reapplies them; a commit conflict undoes itself, a reapply conflict keeps the stash"><i></i><span id="pullLabel">pull</span></button>
       </div>
     </header>
     <div id="pullNote" hidden role="status"><span id="pullText"></span><button id="pullDismiss" class="mini" aria-label="dismiss pull result" title="dismiss">✕</button></div>
@@ -5195,6 +5195,80 @@
         drawMeta(lastLedger || d)
       }
 
+      /* ---- outdated board -------------------------------------------------- */
+      /* The page is read from disk on every load but the server runs whatever
+         code it started with. A missing server key means a server from before
+         this change; stale means the source on disk now differs from what the
+         process loaded. One helper, so the pulse and the pull button cannot
+         disagree. Lives below the polling line, so the frozen artifact keeps
+         no outdated claim. */
+      function isOutdated(d) {
+        return !d || !d.server || d.server.stale === true
+      }
+      // A missing server key means a server from before the pull button
+      // existed: it cannot pull yet, so the button names the restart
+      // instead of POSTing. A merely stale board still POSTs.
+      function needsRestartToPull(d) {
+        return !!d && !d.server
+      }
+      // Single-quote a path for sh: 'a b'c' becomes 'a b'\''c'.
+      function shellQuote(s) {
+        return "'" + String(s).replace(/'/g, "'\\''") + "'"
+      }
+      // Restarts the board that served this page: its own port plus the
+      // checkout that started it (identity's root, not the viewed root, which
+      // moves on switch). No `dashboard down`: old boards that lost their
+      // claim have nothing for it to read.
+      function restartCommand(root, port) {
+        return `cd ${shellQuote(root)} && lsof -ti tcp:${port} -sTCP:LISTEN | xargs kill; sleep 1; scripts/harness dashboard --port ${port}`
+      }
+      let _identityRoot = null
+      let _identityTried = false
+      // The checkout that started this board, fetched at most once and only
+      // when outdated. A failure reads as no root, and the tip shows the
+      // explanation without the command.
+      async function identityRoot() {
+        if (_identityTried) return _identityRoot
+        _identityTried = true
+        try {
+          const r = await (await fetch('identity', {cache: 'no-store'})).json()
+          if (r && typeof r.root === 'string' && r.root) _identityRoot = r.root
+        } catch {}
+        return _identityRoot
+      }
+      async function restartCommandCached() {
+        let port = ''
+        try {
+          port = (typeof location !== 'undefined' && location.port) || ''
+        } catch {
+          port = ''
+        }
+        if (!port) return ''
+        const root = await identityRoot()
+        if (!root) return ''
+        return restartCommand(root, port)
+      }
+      async function outdatedTip() {
+        const cmd = await restartCommandCached()
+        return (
+          `<h3>outdated</h3>` +
+          `<div class="note">This dashboard is still running old code and needs a restart to pick up the latest changes.` +
+          (cmd ? ` Restart it with <code>${esc(cmd)}</code>` : ` Restart the server to pick it up.`) +
+          `</div>`
+        )
+      }
+      function outdatedPullMessage(cmd) {
+        return "this dashboard is running old code that can't pull yet — restart it" + (cmd ? '\n' + cmd : '')
+      }
+      // One place that shows the outdated note, for both the no-POST path
+      // and the rootless reply from an old server.
+      async function noteOutdatedPull(btn, project, root) {
+        const cmd = await restartCommandCached()
+        btn.classList.remove('running')
+        btn.classList.add('failed')
+        showPullNote(outdatedPullMessage(cmd), project, root, false)
+      }
+
       /* A dropped poll and a broken repaint are different failures and are caught
          apart. They used to share one try: a fetch that didn't come back jumped
          past every draw, so the pulse read offline while the board silently held
@@ -5253,16 +5327,28 @@
         }
 
         document.documentElement.setAttribute('data-board-ready', 'true')
-        $('pulse').className = 'pulse'
-        $('pulseLabel').textContent = 'live'
-        $('pulseTip').innerHTML =
-          `<h3>live</h3>` +
-          row('last read', d.generated) +
-          row('polling', 'every 2.5s') +
-          `<div class="note">Read from bd and git by
-             <code>scripts/dashboard.py</code>, which rebuilds on a thread of its
-             own. Every poll after the first is handed the last snapshot it
-             finished, rather than waiting for a new one.</div>`
+        if (isOutdated(d)) {
+          $('pulse').className = 'pulse stale'
+          $('pulseLabel').textContent = 'outdated'
+          // The restart command arrives a beat later; a slow /identity
+          // must never write after a newer draw, so the generation check
+          // guards the late write.
+          const tipGen = gen
+          const html = await outdatedTip()
+          if (tipGen !== drawGen) return
+          $('pulseTip').innerHTML = html
+        } else {
+          $('pulse').className = 'pulse'
+          $('pulseLabel').textContent = 'live'
+          $('pulseTip').innerHTML =
+            `<h3>live</h3>` +
+            row('last read', d.generated) +
+            row('polling', 'every 2.5s') +
+            `<div class="note">Read from bd and git by
+               <code>scripts/dashboard.py</code>, which rebuilds on a thread of its
+               own. Every poll after the first is handed the last snapshot it
+               finished, rather than waiting for a new one.</div>`
+        }
         void pollPeers(d)
       }
       /* Pane placement is measured, not guessed. Which lane sits nearest an edge
@@ -5325,8 +5411,23 @@
         btn.classList.remove('ok', 'failed')
         btn.classList.add('running')
         label.textContent = 'pulling…'
+        // An outdated board with no server key runs old code that can't pull
+        // yet: say so instead of POSTing. A merely stale board still POSTs —
+        // the running code may well support it.
+        if (typeof lastLedger !== 'undefined' && needsRestartToPull(lastLedger)) {
+          await noteOutdatedPull(btn, '', '')
+          label.textContent = 'pull'
+          btn.disabled = false
+          return
+        }
         try {
           const r = await (await fetch('worktree/pull', {method: 'POST', body: '{}'})).json()
+          // An old server answers without a root field: the same outdated
+          // note, never the raw error.
+          if (!r.root) {
+            await noteOutdatedPull(btn, r.project, r.root)
+            return
+          }
           btn.classList.remove('running')
           // A result landing after a switch describes a checkout this button no
           // longer stands for; the note names it instead.

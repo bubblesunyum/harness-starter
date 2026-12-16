@@ -4,15 +4,21 @@
     python3 scripts/test-dashboard-pull.py
 
 Covers the bead's server half: a clean checkout behind its upstream
-fast-forwards and returns git's output; no upstream, a dirty tree and a
-rebase conflict each return git's own words; a conflict undoes itself
-(abort, back where it was) instead of stranding a rebase; a pre-existing
-rebase refuses and is kept; an undeterminable rebase state refuses, and
-never aborts after the fact; a diverged checkout without conflict rebases
-linear; a second concurrent pull is refused; a timeout kills the process
-group (proved with a real spawned child); request body values never reach
-the command. Real throwaway git repos under .tmp/, no reliance on global
-git config.
+fast-forwards; a dirty tree is stashed, pulled, and put back (explicit
+--rebase --autostash, so rebase.autoStash=false cannot turn it off); a
+landed pull whose reapply clashes exits 0 yet reads as a failure via
+the stash set, without git's own text; a commit conflict undoes itself
+(abort reapplies the autostash, back where it was) instead of stranding
+a rebase; a pre-existing rebase refuses and is kept; an undeterminable
+rebase state refuses, and never aborts after the fact; a diverged checkout
+without conflict rebases linear; untracked files refuse with git's reason
+and the tree untouched, and never count as tracked edits; unmerged files
+before the pull refuse clearly; a second concurrent pull is refused;
+a real pull killed mid-rebase recovers the edits; a timeout kills the
+process group (proved with a real spawned child) and names a kept or
+dangling stash; a stash git cannot read refuses before the pull and never
+reads as success after; request body values never reach the command.
+Real throwaway git repos under .tmp/, no reliance on global git config.
 """
 
 import importlib.util
@@ -130,6 +136,94 @@ class PullFixture(unittest.TestCase):
     def use(self, repo):
         dashboard.ROOT = Path(repo)
 
+    def stash_ids(self, repo):
+        r = git(repo, "stash", "list", "--format=%H", home=self.home)
+        assert r.returncode == 0, r.stderr
+        return {l.strip() for l in r.stdout.splitlines() if l.strip()}
+
+
+class StashIdsTests(PullFixture):
+    def test_no_stash_reads_empty(self):
+        remote, seed = self.make_remote_with_seed()
+        viewer = self.clone(remote, "viewer")
+        self.assertEqual(dashboard._stash_ids(viewer), set())
+
+    def test_git_failure_raises(self):
+        # Anything else is a failure the caller must not read as empty.
+        with mock.patch.object(dashboard.subprocess, "run") as run:
+            run.return_value = subprocess.CompletedProcess(
+                ["git", "stash", "list"], 128, stdout="", stderr="fatal: boom")
+            with self.assertRaises(RuntimeError):
+                dashboard._stash_ids(self.work)
+
+    def test_before_check_failure_refuses(self):
+        remote, seed = self.make_remote_with_seed()
+        viewer = self.clone(remote, "viewer")
+        self.use(viewer)
+        with mock.patch.object(dashboard, "_stash_ids",
+                               side_effect=RuntimeError("stoned")):
+            res = dashboard.pull()
+        self.assertFalse(res["ok"])
+        self.assertIn("cannot check the stash", res["error"])
+        self.assertEqual(git(viewer, "stash", "list", home=self.home).stdout.strip(), "")
+
+    def test_after_check_failure_is_never_success(self):
+        # The pull landed, but the stash could not be compared: report it,
+        # never claim the edits are back.
+        viewer = self.pull_viewer_behind(1)
+        self.use(viewer)
+        with mock.patch.object(dashboard, "_new_stash_entries",
+                               side_effect=RuntimeError("stoned")):
+            res = dashboard.pull()
+        self.assertFalse(res["ok"])
+        self.assertIn("landed", res["error"])
+        self.assertIn("could not be checked", res["error"])
+        self.assertIn("git stash list", res["error"])
+
+    def pull_viewer_behind(self, n, name="viewer"):
+        remote, seed = self.make_remote_with_seed("v1\n")
+        viewer = self.clone(remote, name)
+        for i in range(n):
+            commit_file(seed, "file.txt", f"v{i + 2}\n", f"change {i + 2}", self.home)
+        self.assertEqual(git(seed, "push", "origin", "main", home=self.home).returncode, 0)
+        self.use(viewer)
+        return viewer
+
+
+class TrackedEditsTests(PullFixture):
+    def test_untracked_only_is_not_dirty(self):
+        # Untracked files never ride the autostash, so they never count.
+        remote, seed = self.make_remote_with_seed()
+        viewer = self.clone(remote, "viewer")
+        (viewer / "other.txt").write_text("untracked\n")
+        self.assertFalse(dashboard._tracked_edits(viewer))
+        (viewer / "file.txt").write_text("tracked dirt\n")
+        self.assertTrue(dashboard._tracked_edits(viewer))
+
+    def test_untracked_only_success_has_no_suffix(self):
+        remote, seed = self.make_remote_with_seed("v1\n")
+        viewer = self.clone(remote, "viewer")
+        commit_file(seed, "file.txt", "v2\n", "second", self.home)
+        self.assertEqual(git(seed, "push", "origin", "main", home=self.home).returncode, 0)
+        (viewer / "other.txt").write_text("untracked\n")
+        head = git(viewer, "rev-parse", "HEAD", home=self.home).stdout.strip()
+        self.use(viewer)
+        res = dashboard.pull()
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["summary"], "pulled 1 commit")
+        self.assertNotEqual(git(viewer, "rev-parse", "HEAD", home=self.home).stdout.strip(), head)
+        self.assertEqual((viewer / "other.txt").read_text(), "untracked\n")
+
+    def test_tracked_check_failure_refuses(self):
+        remote, seed = self.make_remote_with_seed()
+        viewer = self.clone(remote, "viewer")
+        self.use(viewer)
+        with mock.patch.object(dashboard, "_tracked_edits",
+                               side_effect=RuntimeError("stoned")):
+            res = dashboard.pull()
+        self.assertFalse(res["ok"])
+        self.assertIn("cannot check tracked edits", res["error"])
+
 
 class FastForwardTests(PullFixture):
     def test_behind_checkout_fast_forwards_with_git_output(self):
@@ -158,21 +252,464 @@ class NoUpstreamTests(PullFixture):
         self.assertIn("no tracking information", res["error"], res)
 
 
-class DirtyTreeTests(PullFixture):
-    def test_dirty_tree_refused_without_stashing(self):
+class DirtyBehindTests(PullFixture):
+    def behind_viewer_with_remote_file(self, dirt="local dirt\n"):
+        # Remote adds a file the viewer lacks, so the pull fast-forwards
+        # without touching the dirty file — autostash has nothing to clash.
+        remote, seed = self.make_remote_with_seed("v1\n")
+        viewer = self.clone(remote, "viewer")
+        commit_file(seed, "remote.txt", "remote\n", "remote adds", self.home)
+        self.assertEqual(git(seed, "push", "origin", "main", home=self.home).returncode, 0)
+        (viewer / "file.txt").write_text(dirt)
+        return viewer
+
+    def test_unstaged_edit_behind_pulls_and_restores(self):
+        viewer = self.behind_viewer_with_remote_file()
+        self.use(viewer)
+        res = dashboard.pull()
+        self.assertTrue(res["ok"], res)
+        self.assertEqual((viewer / "file.txt").read_text(), "local dirt\n")
+        self.assertEqual((viewer / "remote.txt").read_text(), "remote\n")
+        self.assertEqual(git(viewer, "stash", "list", home=self.home).stdout.strip(), "")
+        self.assertIn("your uncommitted changes are back", res["summary"])
+
+    def test_staged_edit_behind_pulls_and_restores(self):
+        viewer = self.behind_viewer_with_remote_file("staged dirt\n")
+        self.assertEqual(git(viewer, "add", "--", "file.txt", home=self.home).returncode, 0)
+        self.use(viewer)
+        res = dashboard.pull()
+        self.assertTrue(res["ok"], res)
+        self.assertEqual((viewer / "file.txt").read_text(), "staged dirt\n")
+        self.assertEqual((viewer / "remote.txt").read_text(), "remote\n")
+        self.assertEqual(git(viewer, "stash", "list", home=self.home).stdout.strip(), "")
+        self.assertIn("your uncommitted changes are back", res["summary"])
+
+    def test_deleted_file_behind_pulls_and_restores(self):
+        viewer = self.behind_viewer_with_remote_file()
+        (viewer / "file.txt").unlink()
+        self.use(viewer)
+        res = dashboard.pull()
+        self.assertTrue(res["ok"], res)
+        self.assertFalse((viewer / "file.txt").exists())
+        self.assertEqual((viewer / "remote.txt").read_text(), "remote\n")
+        self.assertEqual(git(viewer, "stash", "list", home=self.home).stdout.strip(), "")
+        self.assertIn("your uncommitted changes are back", res["summary"])
+
+    def test_dirty_up_to_date_keeps_summary(self):
+        remote, seed = self.make_remote_with_seed("v1\n")
+        viewer = self.clone(remote, "viewer")
+        (viewer / "file.txt").write_text("local dirt\n")
+        self.use(viewer)
+        res = dashboard.pull()
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["summary"], "already up to date")
+        self.assertEqual((viewer / "file.txt").read_text(), "local dirt\n")
+        self.assertEqual(git(viewer, "stash", "list", home=self.home).stdout.strip(), "")
+
+
+class DirtyDivergedTests(PullFixture):
+    def test_dirty_diverged_rebases_and_restores(self):
+        # Local and remote touch different files, so the rebase is clean
+        # and the autostash pop restores the dirt.
+        remote, seed = self.make_remote_with_seed("base\n")
+        viewer = self.clone(remote, "viewer")
+        commit_file(seed, "remote.txt", "remote\n", "remote adds", self.home)
+        self.assertEqual(git(seed, "push", "origin", "main", home=self.home).returncode, 0)
+        commit_file(viewer, "local.txt", "local\n", "local adds", self.home)
+        (viewer / "file.txt").write_text("dirty\n")
+        self.use(viewer)
+        res = dashboard.pull()
+        self.assertTrue(res["ok"], res)
+        self.assertEqual((viewer / "file.txt").read_text(), "dirty\n")
+        self.assertEqual((viewer / "remote.txt").read_text(), "remote\n")
+        self.assertEqual((viewer / "local.txt").read_text(), "local\n")
+        self.assertEqual(git(viewer, "stash", "list", home=self.home).stdout.strip(), "")
+        self.assertIn("your uncommitted changes are back", res["summary"])
+
+
+class CommitConflictWithDirtyTests(PullFixture):
+    def test_commit_conflict_with_dirty_tree_restores_both(self):
+        # Same-file dirt on top of the conflicting local commit: the abort
+        # reapplies the autostash, so HEAD and the dirt survive, stash empty.
+        viewer = self.opposing()
+        (viewer / "file.txt").write_text("local side\nplus dirt\n")
+        head = git(viewer, "rev-parse", "HEAD", home=self.home).stdout.strip()
+        self.use(viewer)
+        res = dashboard.pull()
+        self.assertFalse(res["ok"], res)
+        err = res["error"] or ""
+        self.assertIn("stopped on a conflict", err)
+        self.assertIn("back where it was", err)
+        self.assertIn("CONFLICT", err)
+        self.assertFalse(dashboard._rebase_active(viewer))
+        self.assertEqual(git(viewer, "rev-parse", "HEAD", home=self.home).stdout.strip(), head)
+        self.assertEqual((viewer / "file.txt").read_text(), "local side\nplus dirt\n")
+        self.assertEqual(git(viewer, "stash", "list", home=self.home).stdout.strip(), "")
+
+
+class ReapplyConflictTests(PullFixture):
+    def test_fast_forward_reapply_conflict_names_file_and_keeps_stash(self):
+        # Behind plus a dirt edit to the same line the upstream moved:
+        # the pull lands (exit 0) yet the edits clash on reapply. Our
+        # sentence says everything, so git's own text stays out.
         remote, seed = self.make_remote_with_seed("v1\n")
         viewer = self.clone(remote, "viewer")
         commit_file(seed, "file.txt", "v2\n", "second", self.home)
         self.assertEqual(git(seed, "push", "origin", "main", home=self.home).returncode, 0)
-        git(viewer, "config", "rebase.autoStash", "true", home=self.home)
+        (viewer / "file.txt").write_text("local dirt\n")
+        before = self.stash_ids(viewer)
+        head_before = git(viewer, "rev-parse", "HEAD", home=self.home).stdout.strip()
+        self.use(viewer)
+        res = dashboard.pull()
+        self.assertFalse(res["ok"], res)
+        err = res["error"] or ""
+        lines = err.splitlines()
+        self.assertTrue(lines[0].startswith("pulled 1 commit"), err)
+        self.assertIn("clashed in file.txt", err)
+        self.assertIn("safe in git's stash", err)
+        self.assertIn("git stash drop", err)
+        self.assertIn("git stash pop", err)
+        self.assertIn("git reset --hard", err)
+        self.assertNotIn("back where it was", err)
+        self.assertNotIn("Fast-forward", err)
+        self.assertNotIn("Updating", err)
+        self.assertNotIn("Your local changes are stashed", err)
+        after = self.stash_ids(viewer)
+        self.assertTrue(after - before, "the autostash must be a new entry")
+        self.assertIn("autostash", git(viewer, "stash", "list", home=self.home).stdout)
+        self.assertIn("file.txt",
+                      git(viewer, "diff", "--name-only", "--diff-filter=U",
+                          home=self.home).stdout)
+        self.assertNotEqual(git(viewer, "rev-parse", "HEAD", home=self.home).stdout.strip(),
+                            head_before)
+
+    def test_rebase_reapply_conflict_names_file_and_keeps_stash(self):
+        # Diverged with a clean rebase, then the dirt clashes with the
+        # rebased upstream: same exit-0 stash-kept state, different path.
+        remote, seed = self.make_remote_with_seed("base\n")
+        viewer = self.clone(remote, "viewer")
+        commit_file(seed, "file.txt", "remote\n", "remote changes file", self.home)
+        self.assertEqual(git(seed, "push", "origin", "main", home=self.home).returncode, 0)
+        commit_file(viewer, "local.txt", "l\n", "local adds", self.home)
+        (viewer / "file.txt").write_text("dirty\n")
+        before = self.stash_ids(viewer)
+        self.use(viewer)
+        res = dashboard.pull()
+        self.assertFalse(res["ok"], res)
+        err = res["error"] or ""
+        self.assertIn("pulled", err)
+        self.assertIn("clashed in file.txt", err)
+        self.assertIn("safe in git's stash", err)
+        self.assertNotIn("Updating", err)
+        self.assertNotIn("Your local changes are stashed", err)
+        after = self.stash_ids(viewer)
+        self.assertTrue(after - before, "the autostash must be a new entry")
+        self.assertIn("autostash", git(viewer, "stash", "list", home=self.home).stdout)
+        self.assertIn("file.txt",
+                      git(viewer, "diff", "--name-only", "--diff-filter=U",
+                          home=self.home).stdout)
+        subjects = git(viewer, "log", "--format=%s", home=self.home).stdout
+        self.assertIn("remote changes file", subjects)
+        self.assertIn("local adds", subjects)
+
+
+class PreexistingStashTests(PullFixture):
+    def stash_user_change(self, viewer, text="user\n"):
+        (viewer / "file.txt").write_text(text)
+        self.assertEqual(git(viewer, "stash", "push", "-m", "user",
+                             home=self.home).returncode, 0)
+
+    def test_preexisting_stash_survives_success(self):
+        remote, seed = self.make_remote_with_seed("v1\n")
+        viewer = self.clone(remote, "viewer")
+        self.stash_user_change(viewer)
+        before = self.stash_ids(viewer)
+        commit_file(seed, "remote.txt", "r\n", "remote adds", self.home)
+        self.assertEqual(git(seed, "push", "origin", "main", home=self.home).returncode, 0)
+        (viewer / "file.txt").write_text("new dirt\n")
+        self.use(viewer)
+        res = dashboard.pull()
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(self.stash_ids(viewer), before)
+        self.assertIn("user", git(viewer, "stash", "list", home=self.home).stdout)
+        self.assertEqual((viewer / "file.txt").read_text(), "new dirt\n")
+
+    def test_preexisting_stash_survives_reapply_conflict(self):
+        remote, seed = self.make_remote_with_seed("v1\n")
+        viewer = self.clone(remote, "viewer")
+        self.stash_user_change(viewer)
+        before = self.stash_ids(viewer)
+        commit_file(seed, "file.txt", "v2\n", "second", self.home)
+        self.assertEqual(git(seed, "push", "origin", "main", home=self.home).returncode, 0)
         (viewer / "file.txt").write_text("local dirt\n")
         self.use(viewer)
         res = dashboard.pull()
         self.assertFalse(res["ok"], res)
-        self.assertIn("unstaged changes", res["error"], res)
+        self.assertIn("file.txt", res["error"] or "")
+        out = git(viewer, "stash", "list", home=self.home).stdout
+        self.assertIn("autostash", out)
+        self.assertIn("user", out)
+        self.assertTrue(self.stash_ids(viewer) - before,
+                        "the autostash must be a new entry")
+
+    def test_preexisting_stash_survives_commit_conflict(self):
+        viewer = self.opposing()
+        self.stash_user_change(viewer, "stashed\n")
+        before = self.stash_ids(viewer)
+        head = git(viewer, "rev-parse", "HEAD", home=self.home).stdout.strip()
+        self.use(viewer)
+        res = dashboard.pull()
+        self.assertFalse(res["ok"], res)
+        self.assertIn("back where it was", res["error"] or "")
+        self.assertEqual(self.stash_ids(viewer), before)
+        self.assertIn("user", git(viewer, "stash", "list", home=self.home).stdout)
+        self.assertEqual(git(viewer, "rev-parse", "HEAD", home=self.home).stdout.strip(), head)
+
+    def test_pop_elsewhere_mid_pull_is_still_success(self):
+        # Another session popping its own stash only shrinks the set, so
+        # the after-minus-before diff stays empty and the pull succeeds.
+        remote, seed = self.make_remote_with_seed("v1\n")
+        viewer = self.clone(remote, "viewer")
+        commit_file(seed, "remote.txt", "r\n", "remote adds", self.home)
+        self.assertEqual(git(seed, "push", "origin", "main", home=self.home).returncode, 0)
+        (viewer / "file.txt").write_text("new dirt\n")
+        self.use(viewer)
+        real_ids = dashboard._stash_ids
+        calls = []
+        before = {"keep", "gone"}
+
+        def ids(root):
+            calls.append(root)
+            if len(calls) == 1:
+                return set(before)
+            return {"keep"}
+
+        with mock.patch.object(dashboard, "_stash_ids", side_effect=ids):
+            self.assertEqual(real_ids(viewer), set())
+            res = dashboard.pull()
+        self.assertTrue(res["ok"], res)
+        self.assertIn("your uncommitted changes are back", res["summary"])
+
+
+class OtherSessionStashTests(PullFixture):
+    def test_hand_made_stash_mid_pull_is_not_ours(self):
+        remote, seed = self.make_remote_with_seed("v1\n")
+        viewer = self.clone(remote, "viewer")
+        before = dashboard._stash_ids(viewer)
+        (viewer / "file.txt").write_text("theirs\n")
+        self.assertEqual(git(viewer, "stash", "push", "-m", "wip",
+                             home=self.home).returncode, 0)
+        self.assertEqual(dashboard._new_stash_entries(viewer, before), set())
+
+
+class AutoStashConfigTests(PullFixture):
+    def test_autostash_false_still_stashes(self):
+        # Explicit --autostash beats the user's false: the dirt still rides.
+        remote, seed = self.make_remote_with_seed("v1\n")
+        viewer = self.clone(remote, "viewer")
+        commit_file(seed, "remote.txt", "r\n", "remote adds", self.home)
+        self.assertEqual(git(seed, "push", "origin", "main", home=self.home).returncode, 0)
+        git(viewer, "config", "rebase.autoStash", "false", home=self.home)
+        (viewer / "file.txt").write_text("local dirt\n")
+        self.use(viewer)
+        res = dashboard.pull()
+        self.assertTrue(res["ok"], res)
         self.assertEqual((viewer / "file.txt").read_text(), "local dirt\n")
-        r = git(viewer, "stash", "list", home=self.home)
-        self.assertEqual(r.stdout.strip(), "")
+        self.assertEqual((viewer / "remote.txt").read_text(), "r\n")
+        self.assertEqual(git(viewer, "stash", "list", home=self.home).stdout.strip(), "")
+
+
+class UntrackedTests(PullFixture):
+    def test_untracked_file_in_way_refused_untouched(self):
+        # Untracked files are never stashed: git refuses and the tree stays.
+        remote, seed = self.make_remote_with_seed("v1\n")
+        viewer = self.clone(remote, "viewer")
+        commit_file(seed, "newfile.txt", "from remote\n", "remote newfile", self.home)
+        self.assertEqual(git(seed, "push", "origin", "main", home=self.home).returncode, 0)
+        (viewer / "newfile.txt").write_text("untracked local\n")
+        head = git(viewer, "rev-parse", "HEAD", home=self.home).stdout.strip()
+        self.use(viewer)
+        res = dashboard.pull()
+        self.assertFalse(res["ok"], res)
+        self.assertIn("untracked", (res["error"] or "").lower())
+        self.assertEqual((viewer / "newfile.txt").read_text(), "untracked local\n")
+        self.assertEqual(git(viewer, "rev-parse", "HEAD", home=self.home).stdout.strip(), head)
+        self.assertEqual(git(viewer, "stash", "list", home=self.home).stdout.strip(), "")
+
+
+class UnmergedBeforeTests(PullFixture):
+    def test_unmerged_tree_refuses_clearly(self):
+        # A merge left UU files with no rebase active: the pull refuses
+        # with git's unmerged reason instead of starting anything.
+        remote, seed = self.make_remote_with_seed("base\n")
+        viewer = self.clone(remote, "viewer")
+        commit_file(seed, "file.txt", "remote\n", "remote", self.home)
+        self.assertEqual(git(seed, "push", "origin", "main", home=self.home).returncode, 0)
+        commit_file(viewer, "file.txt", "local\n", "local", self.home)
+        self.assertEqual(git(viewer, "fetch", "origin", home=self.home).returncode, 0)
+        self.assertNotEqual(git(viewer, "merge", "origin/main", home=self.home).returncode, 0)
+        self.assertFalse(dashboard._rebase_active(viewer))
+        before = git(viewer, "status", "--porcelain", home=self.home).stdout
+        self.use(viewer)
+        res = dashboard.pull()
+        self.assertFalse(res["ok"], res)
+        self.assertIn("unmerged", (res["error"] or "").lower())
+        self.assertEqual(git(viewer, "status", "--porcelain", home=self.home).stdout, before)
+        self.assertIn("<<<<<<<", (viewer / "file.txt").read_text())
+
+
+class TimeoutDirtyTests(PullFixture):
+    def test_timeout_with_dirty_tree_keeps_edits(self):
+        # A hanging pull with dirt in the tree: the kill leaves the dirt
+        # and no stash behind, so the edits stay recoverable in place.
+        remote, seed = self.make_remote_with_seed()
+        viewer = self.clone(remote, "viewer")
+        (viewer / "file.txt").write_text("local dirt\n")
+        self.use(viewer)
+        real_popen = subprocess.Popen
+
+        class HangingPopen:
+            def __init__(self, argv, **kwargs):
+                self.args = list(argv)
+                if list(argv[:2]) != ["git", "pull"]:
+                    self._inner = real_popen(argv, **kwargs)
+                    self.fake = False
+                    return
+                self.fake = True
+                self.pid = 424242
+                self.returncode = None
+
+            def communicate(self, input=None, timeout=None):
+                if not self.fake:
+                    return self._inner.communicate(input, timeout=timeout)
+                if timeout is not None:
+                    raise subprocess.TimeoutExpired("git", timeout)
+                return "", ""
+
+            def poll(self):
+                return None if self.fake else self._inner.poll()
+
+            def wait(self, timeout=None):
+                if self.fake:
+                    raise subprocess.TimeoutExpired("git", timeout)
+                return self._inner.wait(timeout=timeout)
+
+            def kill(self):
+                if not self.fake:
+                    return self._inner.kill()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        with mock.patch.object(dashboard.subprocess, "Popen", HangingPopen), \
+             mock.patch.object(dashboard, "PULL_TIMEOUT", 9), \
+             mock.patch("os.killpg", return_value=None):
+            res = dashboard.pull()
+        self.assertFalse(res["ok"])
+        self.assertIn("timed out", res["error"])
+        self.assertEqual((viewer / "file.txt").read_text(), "local dirt\n")
+        self.assertEqual(git(viewer, "stash", "list", home=self.home).stdout.strip(), "")
+
+    def test_real_kill_mid_rebase_recovers_edits(self):
+        # A REAL pull killed mid-rebase with a dirty tree: the post-checkout
+        # hook stalls the rebase's first checkout, the timeout kills the
+        # group, and the abort reapplies the autostash.
+        remote, seed = self.make_remote_with_seed("base\n")
+        viewer = self.clone(remote, "viewer")
+        commit_file(seed, "remote.txt", "remote\n", "remote adds", self.home)
+        self.assertEqual(git(seed, "push", "origin", "main", home=self.home).returncode, 0)
+        commit_file(viewer, "local.txt", "local\n", "local adds", self.home)
+        (viewer / "file.txt").write_text("dirty\n")
+        head = git(viewer, "rev-parse", "HEAD", home=self.home).stdout.strip()
+        hook = viewer / ".git" / "hooks" / "post-checkout"
+        hook.write_text('#!/bin/sh\nrm -f "$0"\nsleep 30\n')
+        hook.chmod(0o755)
+        self.use(viewer)
+        with mock.patch.object(dashboard, "PULL_TIMEOUT", 3):
+            res = dashboard.pull()
+        self.assertFalse(res["ok"])
+        self.assertIn("timed out", res["error"])
+        self.assertFalse(dashboard._rebase_active(viewer))
+        self.assertEqual(git(viewer, "rev-parse", "HEAD", home=self.home).stdout.strip(), head)
+        dirt_back = (viewer / "file.txt").read_text() == "dirty\n"
+        stash = git(viewer, "stash", "list", home=self.home).stdout.strip()
+        self.assertTrue(dirt_back or stash,
+                        "the edits must be back in the tree or in the stash")
+        if not dirt_back:
+            self.assertIn("autostash", stash)
+
+    def test_timeout_dangling_stash_message(self):
+        # Dirty before, clean now, no stash and no rebase: the kill may
+        # have landed between autostash creation and rebase state, so the
+        # note names the dangling search and the Created-autostash sha.
+        remote, seed = self.make_remote_with_seed()
+        viewer = self.clone(remote, "viewer")
+        self.use(viewer)
+        combined = ("Updating 1..2\nCreated autostash: abc1234\n"
+                    "From remote\n 1..2  main -> origin/main")
+        res = dashboard._settle_pull_stop(viewer, combined, "timeout",
+                                          stash_before=set(), dirty_before=True,
+                                          head_before="")
+        self.assertFalse(res["ok"])
+        self.assertIn("dangling", res["error"])
+        self.assertIn("fsck", res["error"])
+        self.assertIn("abc1234", res["error"])
+
+    def test_dangling_stash_is_named_beside_an_old_entry(self):
+        # An older stash entry must not hide that this pull's edits dangle.
+        remote, seed = self.make_remote_with_seed()
+        viewer = self.clone(remote, "viewer")
+        (viewer / "file.txt").write_text("older\n")
+        sha = git(viewer, "stash", "create", home=self.home).stdout.strip()
+        git(viewer, "stash", "store", "-m", "autostash", sha, home=self.home)
+        git(viewer, "checkout", "--", "file.txt", home=self.home)
+        self.use(viewer)
+        res = dashboard._settle_pull_stop(viewer, "Created autostash: abc1234", "timeout",
+                                          stash_before={sha}, dirty_before=True,
+                                          head_before="")
+        self.assertIn("dangling", res["error"])
+        self.assertIn("abc1234", res["error"])
+
+    def test_pull_that_lands_as_the_timer_fires_is_a_success(self):
+        remote, seed = self.make_remote_with_seed("v1\n")
+        viewer = self.clone(remote, "viewer")
+        commit_file(seed, "remote.txt", "r\n", "remote adds", self.home)
+        self.assertEqual(git(seed, "push", "origin", "main", home=self.home).returncode, 0)
+        self.use(viewer)
+        real_popen = subprocess.Popen
+
+        class LatePopen(real_popen):
+            def communicate(self, input=None, timeout=None):
+                if is_pull_argv(self.args) and timeout == dashboard.PULL_TIMEOUT:
+                    self.wait()
+                    raise subprocess.TimeoutExpired("git", timeout)
+                return super().communicate(input, timeout=timeout)
+
+        with mock.patch.object(dashboard.subprocess, "Popen", LatePopen):
+            res = dashboard.pull()
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["summary"], "pulled 1 commit")
+
+    def test_timeout_stash_kept_says_so(self):
+        # A stash entry left by the timed-out pull is named, never called
+        # back-where-it-was.
+        remote, seed = self.make_remote_with_seed()
+        viewer = self.clone(remote, "viewer")
+        (viewer / "file.txt").write_text("user\n")
+        sha = git(viewer, "stash", "create", home=self.home).stdout.strip()
+        self.assertEqual(git(viewer, "stash", "store", "-m", "autostash", sha,
+                             home=self.home).returncode, 0)
+        self.use(viewer)
+        res = dashboard._settle_pull_stop(viewer, "killed", "timeout",
+                                          stash_before=set(), dirty_before=True,
+                                          head_before="")
+        self.assertFalse(res["ok"])
+        self.assertIn("stash", res["error"])
+        self.assertIn("stash pop", res["error"])
+        self.assertNotIn("back where it was", res["error"])
 
 
 class ConflictTests(PullFixture):
@@ -248,11 +785,9 @@ class RebaseStateTests(PullFixture):
         self.assertIn("refusing", res["error"])
 
     def test_undeterminable_state_after_failure_does_not_abort(self):
-        remote, seed = self.make_remote_with_seed("v1\n")
-        viewer = self.clone(remote, "viewer")
-        commit_file(seed, "file.txt", "v2\n", "second", self.home)
-        self.assertEqual(git(seed, "push", "origin", "main", home=self.home).returncode, 0)
-        (viewer / "file.txt").write_text("local dirt\n")
+        # A commit conflict leaves a rebase behind; when the recheck cannot
+        # say so, the pull must not abort after the fact.
+        viewer = self.opposing()
         self.use(viewer)
         with mock.patch.object(dashboard, "_rebase_active",
                                side_effect=[False, OSError("boom")]):
@@ -260,8 +795,8 @@ class RebaseStateTests(PullFixture):
         self.assertFalse(res["ok"])
         self.assertIn("cannot be determined", res["error"])
         self.assertIn("not abort", res["error"])
-        self.assertFalse(dashboard._rebase_active(viewer))
-        self.assertEqual((viewer / "file.txt").read_text(), "local dirt\n")
+        self.assertTrue(dashboard._rebase_active(viewer),
+                        "an undetermined state must not have been aborted")
 
 
 class DivergedTests(PullFixture):
@@ -596,7 +1131,7 @@ class RequestBodyTests(PullFixture):
                 server.server_close()
                 thread.join(5)
         self.assertTrue(res["ok"], res)
-        self.assertEqual(seen.get("argv"), ["git", "pull", "--rebase", "--no-autostash"])
+        self.assertEqual(seen.get("argv"), ["git", "pull", "--rebase", "--autostash"])
         self.assertEqual(Path(seen.get("cwd", "")), viewer)
         for argv, _cwd in seen["calls"]:
             for evil_bit in ("; touch PWNED", "evil", "rm -rf"):
@@ -713,6 +1248,38 @@ class SummaryTests(PullFixture):
         self.assertTrue(res["ok"], res)
         self.assertEqual(res["summary"], dashboard._last_pull_line(res["output"]))
         self.assertTrue(res["summary"], res)
+
+    def test_dirty_summary_names_edits_back(self):
+        # Tracked dirt on a file the upstream never touched rides the
+        # autostash: the pull counts and says the edits are back.
+        remote, seed = self.make_remote_with_seed("v1\n")
+        commit_file(seed, "other.txt", "other\n", "other", self.home)
+        self.assertEqual(git(seed, "push", "origin", "main", home=self.home).returncode, 0)
+        viewer = self.clone(remote, "viewer")
+        commit_file(seed, "file.txt", "v2\n", "second", self.home)
+        commit_file(seed, "file.txt", "v3\n", "third", self.home)
+        self.assertEqual(git(seed, "push", "origin", "main", home=self.home).returncode, 0)
+        (viewer / "other.txt").write_text("dirty other\n")
+        self.use(viewer)
+        res = dashboard.pull()
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["summary"],
+                         "pulled 2 commits, your uncommitted changes are back")
+
+
+class ReapplyMessageTests(PullFixture):
+    def test_no_unmerged_files_says_stash_only(self):
+        # A kept autostash with nothing unmerged: only the stash pop remains.
+        remote, seed = self.make_remote_with_seed()
+        viewer = self.clone(remote, "viewer")
+        self.use(viewer)
+        with mock.patch.object(dashboard, "_unmerged_files", return_value=[]), \
+             mock.patch.object(dashboard, "_pulled_count", return_value=2):
+            res = dashboard._reapply_conflict_error(viewer, "abc")
+        self.assertFalse(res["ok"])
+        self.assertIn("pulled 2 commits", res["error"])
+        self.assertIn("stash pop", res["error"])
+        self.assertNotIn("clashed in", res["error"])
 
 
 class RefusalIdentityTests(PullFixture):

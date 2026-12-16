@@ -17,7 +17,7 @@ const deferred = () => {
 }
 const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve() }
 const response = (data) => ({json: async () => data})
-const board = (root, n = 1) => ({root, project: root, generated: n})
+const board = (root, n = 1) => ({root, project: root, generated: n, server: {stale: false}})
 const tabs = [{root: '/a', name: 'Board A'}, {root: '/b', name: 'Board B'}]
 const nodes = new Map()
 const timers = new Map()
@@ -31,9 +31,18 @@ let stateCalls = 0
 let peerFetch
 let peerCalls = 0
 let switchCalls = 0
+let identityCalls = 0
+let identityRootValue = '/a'
+let identityShouldFail = false
+const identityFetch = async () => {
+  identityCalls++
+  if (identityShouldFail) return Promise.reject(new Error('no identity'))
+  return response({root: identityRootValue, pid: 1, token: 't'})
+}
 const context = vm.createContext({
   AbortController, Date, Promise, lastLedger: null,
   window: {addEventListener: () => {}},
+  location: {port: '7123'},
   document: {querySelectorAll: () => [], documentElement: {setAttribute: () => {}}},
   $: (id) => { if (!nodes.has(id)) nodes.set(id, {}); return nodes.get(id) },
   esc: (s) => String(s).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;'),
@@ -46,6 +55,7 @@ const context = vm.createContext({
   fetch: (url, options) => {
     if (url.startsWith('state.json')) { stateCalls++; return stateFetch(options) }
     if (url === 'dashboards/switch') { switchCalls++; return Promise.resolve(response({ok: true})) }
+    if (url === 'identity') { return identityFetch(options) }
     assert.ok(url.startsWith('dashboards?'))
     peerCalls++
     return peerFetch(options)
@@ -169,4 +179,64 @@ await context.tick()
 await flush()
 assert.equal(inspect('peers.length'), 0, 'invalid peer payload falls back to the current board')
 assert.match(context.peerGroup(snapshot), />\/a<\/button>/)
+
+// An outdated board says so: a missing server key (a server from before this
+// change) or stale true reads "outdated" in the stale style, with a tip naming
+// the restart. A fresh server stays live. The identity root is fetched at most
+// once, only when outdated.
+identityCalls = 0
+identityShouldFail = false
+identityRootValue = '/a'
+snapshot = board('/a', 5)
+await context.tick()
+assert.equal(nodes.get('pulseLabel').textContent, 'live')
+assert.equal(identityCalls, 0, 'a live board never fetches the identity')
+snapshot = {root: '/a', project: '/a', generated: 6}
+await context.tick()
+assert.equal(nodes.get('pulseLabel').textContent, 'outdated')
+assert.ok(nodes.get('pulse').className.includes('stale'))
+assert.match(nodes.get('pulseTip').innerHTML, /still running old code/)
+assert.match(nodes.get('pulseTip').innerHTML, /scripts\/harness dashboard --port 7123/)
+const afterMissing = identityCalls
+assert.equal(afterMissing, 1, 'the missing key fetches the identity once')
+await context.tick()
+assert.equal(identityCalls, 1, 'the identity is fetched at most once')
+snapshot = {root: '/a', project: '/a', generated: 7, server: {stale: true}}
+await context.tick()
+assert.equal(nodes.get('pulseLabel').textContent, 'outdated')
+assert.equal(identityCalls, 1, 'a stale board reuses the cached identity')
+snapshot = board('/a', 8)
+await context.tick()
+assert.equal(nodes.get('pulseLabel').textContent, 'live')
+// Shell quoting for a root with a space and a single quote, HTML-escaped in
+// the tip. Reset the once-only fetch so this board fetches again.
+vm.runInContext('_identityTried = false; _identityRoot = null', context)
+identityCalls = 0
+identityRootValue = "/tmp/a b'c"
+snapshot = {root: '/a', project: '/a', generated: 9}
+await context.tick()
+assert.equal(identityCalls, 1)
+{
+  const tip = nodes.get('pulseTip').innerHTML
+  assert.ok(tip.includes('/tmp/a b'), 'the restart quotes a root with a space')
+  assert.ok(tip.includes("'\\''"), 'a single quote is shell-escaped')
+  assert.ok(tip.includes("lsof -ti tcp:7123"))
+  assert.ok(tip.includes('scripts/harness dashboard --port 7123'))
+}
+// A failing identity still explains, without the command.
+vm.runInContext('_identityTried = false; _identityRoot = null', context)
+identityCalls = 0
+identityShouldFail = true
+snapshot = {root: '/a', project: '/a', generated: 10}
+await context.tick()
+assert.equal(nodes.get('pulseLabel').textContent, 'outdated')
+assert.match(nodes.get('pulseTip').innerHTML, /still running old code/)
+assert.doesNotMatch(nodes.get('pulseTip').innerHTML, /lsof -ti/)
+identityShouldFail = false
+// The frozen artifact keeps everything up to the polling line, so it carries
+// no outdated claim: the live pulse update lives below it.
+const frozen = page.slice(0, page.indexOf('/* ---- polling ---'))
+assert.ok(!frozen.includes('outdated'), 'the frozen artifact must not claim to be outdated')
+assert.ok(!frozen.includes('isOutdated'), 'the outdated helper lives below the polling line')
 console.log('dashboard polling: delayed peers, timeout, stale responses, switch and way back passed')
+console.log('dashboard outdated: missing key and stale read outdated, live stays live, identity once, quoting and frozen passed')
