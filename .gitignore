@@ -35,3 +35,6 @@ __pycache__/
 harness/handoffs/.live-*.md
 .claude/agents/reflector.md
 .opencode/agent/reflector.md
+
+# beads lock files — bd 1.4+ creates one beside .beads, never committed.
+*.gate.lock*

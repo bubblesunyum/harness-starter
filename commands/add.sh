@@ -223,6 +223,8 @@ append_ignore 'dashboard/state.json' \
   'The dashboard snapshot, rewritten on every poll — machine-local.'
 append_ignore '.tmp/' \
   'Agent scratch — created here, removed when done, never committed.'
+append_ignore '*.gate.lock*' \
+  'beads lock files — bd 1.4+ creates one beside .beads, never committed.'
 # Derived, not committed: the shared prompts are the source of truth, and
 # `scripts/harness link` regenerates these from them on every session.
 append_ignore '.codex/agents/' \
