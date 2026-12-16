@@ -1770,8 +1770,8 @@ probe_step --when "bin/* commands/add.sh commands/lib/* template/harness/stacks/
 probe_step --when "template/scripts/models.py template/scripts/harness scripts/harness" "models.py budget resolves explicit and default budgets" bash -c '
   golden_probe || exit 1
   cat > "$probe/harness/models.json" <<EOF ||
-{"reviewer-taste": {"model": "opencode-go/muse-spark-1.3-contributor", "variant": "xhigh", "context": 12345},
- "reviewer-design": {"model": "opencode-go/muse-spark-1.3-contributor", "variant": "xhigh"},
+{"reviewer-taste": {"model": "opencode-go/muse-ember-1.1", "variant": "xhigh", "context": 12345},
+ "reviewer-design": {"model": "opencode-go/muse-ember-1.1", "variant": "xhigh"},
  "librarian": {"model": "ollama/qwen3:27b", "variant": "xhigh"}}
 EOF
     { echo "error: cannot write test roster"; exit 1; }
@@ -1797,9 +1797,9 @@ EOF
 probe_step --when "template/scripts/review.sh template/scripts/models.py scripts/review.scope.sh" "review.sh refuses a packet over the smallest reviewer budget" bash -c '
   golden_probe || exit 1
   cat > "$probe/harness/models.json" <<EOF ||
-{"reviewer-taste": {"model": "opencode-go/muse-spark-1.3-contributor", "variant": "xhigh", "context": 100},
- "reviewer-correctness": {"model": "opencode-go/muse-spark-1.3-contributor", "variant": "xhigh", "context": 100},
- "reviewer-design": {"model": "opencode-go/muse-spark-1.3-contributor", "variant": "xhigh", "context": 100}}
+{"reviewer-taste": {"model": "opencode-go/muse-ember-1.1", "variant": "xhigh", "context": 100},
+ "reviewer-correctness": {"model": "opencode-go/muse-ember-1.1", "variant": "xhigh", "context": 100},
+ "reviewer-design": {"model": "opencode-go/muse-ember-1.1", "variant": "xhigh", "context": 100}}
 EOF
     { echo "error: cannot write test roster"; exit 1; }
   echo "# change" >> "$probe/AGENTS.md" ||
@@ -1816,9 +1816,9 @@ EOF
 probe_step --when "template/scripts/review.sh template/scripts/models.py scripts/review.scope.sh" "review.sh passes a packet within budget" bash -c '
   golden_probe || exit 1
   cat > "$probe/harness/models.json" <<EOF ||
-{"reviewer-taste": {"model": "opencode-go/muse-spark-1.3-contributor", "variant": "xhigh", "context": 1000000},
- "reviewer-correctness": {"model": "opencode-go/muse-spark-1.3-contributor", "variant": "xhigh", "context": 1000000},
- "reviewer-design": {"model": "opencode-go/muse-spark-1.3-contributor", "variant": "xhigh", "context": 1000000}}
+{"reviewer-taste": {"model": "opencode-go/muse-ember-1.1", "variant": "xhigh", "context": 1000000},
+ "reviewer-correctness": {"model": "opencode-go/muse-ember-1.1", "variant": "xhigh", "context": 1000000},
+ "reviewer-design": {"model": "opencode-go/muse-ember-1.1", "variant": "xhigh", "context": 1000000}}
 EOF
     { echo "error: cannot write test roster"; exit 1; }
   echo "# change" >> "$probe/AGENTS.md" ||
@@ -1836,7 +1836,7 @@ EOF
 probe_step --when "bin/* commands/add.sh commands/lib/* template/stubs/opencode.json template/.opencode/agent/* template/scripts/opencode-agents.py template/scripts/opencode-pin.py template/scripts/models.py template/harness/evals/*" "a fresh install pins opencode to one model" bash -c '
   PROBE_SCENARIO="a fresh install pins opencode to one model"
   golden_probe || probe_fail "no golden fixture"
-  pin="opencode-go/muse-spark-1.3-contributor"
+  pin="opencode-go/muse-ember-1.1"
   [ ! -e "$probe/harness/models.json" ] ||
     { echo "error: a reference install carries a roster"; exit 1; }
   modroot="$(probe_shared_root "$probe")" || exit 1

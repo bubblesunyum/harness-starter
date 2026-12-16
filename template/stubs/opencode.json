@@ -1,15 +1,15 @@
 {
   "$schema": "https://opencode.ai/config.json",
-  "model": "opencode-go/muse-spark-1.3-contributor#xhigh",
-  "small_model": "opencode-go/muse-spark-1.3-contributor",
+  "model": "opencode-go/muse-ember-1.1#xhigh",
+  "small_model": "opencode-go/muse-ember-1.1",
   "agent": {
-    "build": { "model": "opencode-go/muse-spark-1.3-contributor", "variant": "xhigh" },
-    "plan": { "model": "opencode-go/muse-spark-1.3-contributor", "variant": "xhigh" },
-    "general": { "model": "opencode-go/muse-spark-1.3-contributor", "variant": "xhigh" },
-    "explore": { "model": "opencode-go/muse-spark-1.3-contributor", "variant": "xhigh" },
-    "title": { "model": "opencode-go/muse-spark-1.3-contributor", "variant": "xhigh" },
-    "summary": { "model": "opencode-go/muse-spark-1.3-contributor", "variant": "xhigh" },
-    "compaction": { "model": "opencode-go/muse-spark-1.3-contributor", "variant": "xhigh" }
+    "build": { "model": "opencode-go/muse-ember-1.1", "variant": "xhigh" },
+    "plan": { "model": "opencode-go/muse-ember-1.1", "variant": "xhigh" },
+    "general": { "model": "opencode-go/muse-ember-1.1", "variant": "xhigh" },
+    "explore": { "model": "opencode-go/muse-ember-1.1", "variant": "xhigh" },
+    "title": { "model": "opencode-go/muse-ember-1.1", "variant": "xhigh" },
+    "summary": { "model": "opencode-go/muse-ember-1.1", "variant": "xhigh" },
+    "compaction": { "model": "opencode-go/muse-ember-1.1", "variant": "xhigh" }
   },
   "instructions": [".harness-contract.md", "AGENTS.md", "CLAUDE.md"],
   "permission": {

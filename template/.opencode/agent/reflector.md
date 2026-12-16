@@ -1,6 +1,6 @@
 ---
 description: Proposes up to three durable lessons from a session's reflect packet — memory-tier traps, reviewer checks, skill or CLAUDE.md deltas. Reads a packet and a knowledge digest, returns JSON lines. Run at close, never on the hot path.
-model: opencode-go/muse-spark-1.3-contributor#xhigh
+model: opencode-go/muse-ember-1.1#xhigh
 mode: subagent
 permission:
   bash: deny
