@@ -131,7 +131,35 @@ fi
 if command -v bd >/dev/null 2>&1; then
   unknown=""
   for id in $ids; do
-    bd show "$id" >/dev/null 2>&1 || unknown="$unknown $id"
+    err="$(bd show "$id" 2>&1 >/dev/null)" && continue
+    # bd could not answer for this id. Only a clean not-found for this id is
+    # "no such bead": an unmigrated ledger and any other failure name
+    # themselves, with bd's own last two lines (real errors are two lines —
+    # Error… then Hint… — so the last line alone would show only the hint),
+    # rather than blaming the id. $id is lowercase in practice, so matching
+    # against $lower is fine.
+    lower="$(printf '%s' "$err" | tr '[:upper:]' '[:lower:]')"
+    case "$lower" in
+      *migrat*|*schema*)
+        echo >&2
+        echo >&2 "  ✗ cannot verify bead $id — the ledger looks unmigrated for bd 1.4.0."
+        echo >&2 "    Run 'bd migrate', then retry."
+        [ -n "$err" ] && printf '%s\n' "$err" | tail -n 2 | sed 's/^/    /' >&2
+        echo >&2
+        exit 1
+        ;;
+      *"issue $id not found"*)
+        unknown="$unknown $id"
+        ;;
+      *)
+        echo >&2
+        echo >&2 "  ✗ could not verify bead $id — 'bd show $id' failed:"
+        [ -n "$err" ] && printf '%s\n' "$err" | tail -n 2 | sed 's/^/    /' >&2
+        echo >&2 "    Check the id with 'bd list', or file it with 'bd q \"…\"'."
+        echo >&2
+        exit 1
+        ;;
+    esac
   done
   if [ -n "$unknown" ]; then
     echo >&2

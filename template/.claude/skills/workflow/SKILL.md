@@ -57,7 +57,9 @@ bd ready → claim → build → prove → review → atomic close (wrap-up: wor
    once on the frozen final tree. `bd close <id> --reason "<what actually
    happened>"` goes through wrap-up's flags at close. Commit often —
    CLAUDE.md means it. The reason is where the outcome lives when it differs
-   from the plan, which is most of the time.
+   from the plan, which is most of the time. `bd close` refuses a bead that
+   still has open children — close the children first, or pass `--force` to
+   close the parent anyway ("close children first or use --force to override").
 7. **Capture it.** Below — the capture rides the atomic close commit; no
    separate capture commit follows the work commit.
 
@@ -122,8 +124,10 @@ scope that turns out to be a different project. File it, label it `needs-human`,
 and move to the next thing — the brief counts them for the user at wake-up. A
 guess dressed as a decision costs more than the wait.
 
-Don't use `bd edit` — it opens `$EDITOR` and hangs. `bd update --notes/--design`
-does the same job without blocking.
+Don't use `bd edit` — it opens `$EDITOR` and hangs. `bd note <id> "…"` appends
+a note and `bd update <id> --design "…"` sets design without blocking.
+`--notes` no longer overwrites existing notes (it needs `--force`), so don't
+recommend it for prose.
 
 ## Upkeep — the part that keeps capture from becoming a liability
 

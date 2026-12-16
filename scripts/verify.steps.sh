@@ -2612,6 +2612,206 @@ echo "$out" | grep -q "FAIL  knowledge behavioural" || probe_fail "failure never
 echo "$out" | grep -q "commit-bead" || probe_fail "failure never named the case"
 '
 
+# bd 1.4.0 turned tool failures into wrong advice: a failing `bd dolt remote
+# list` read as "never left this machine" and a failing `dolt status` as
+# "uncommitted bead changes". Stubbed tools prove each failure names itself.
+probe_step --when "template/scripts/ledger-push.sh" "ledger-push check names bd and dolt failures" bash -c '
+  PROBE_SCENARIO="ledger-push check names bd and dolt failures"
+  top="$PWD"
+  probe="$(mktemp -d)" || probe_fail "mktemp failed"
+  trap "rm -rf \"$probe\"" EXIT
+  mkdir -p "$probe/.beads/embeddeddolt/probe/.dolt" "$probe/bin" || probe_fail "cannot make stub project"
+  printf "%s\n" "#!/bin/bash" "echo \"bd stub: schema migration required\" >&2" "exit 1" > "$probe/bin/bd" || probe_fail "cannot plant failing bd stub"
+  chmod +x "$probe/bin/bd" || probe_fail "cannot chmod bd stub"
+  rc=0
+  out=$(cd "$probe" && HARNESS_PROJECT="$probe" PATH="$probe/bin:$PATH" bash "$top/template/scripts/ledger-push.sh" --check 2>&1) || rc=$?
+  [ "$rc" -eq 0 ] || probe_fail "ledger-push --check failed on a failing bd"
+  echo "$out" | grep -q "cannot read the Dolt remote" || probe_fail "failing bd never named as the cause"
+  echo "$out" | grep -q "bd stub" || probe_fail "bd own error never shown"
+  if echo "$out" | grep -q "never left this machine"; then probe_fail "failing bd misread as a missing remote"; fi
+  printf "%s\n" "#!/bin/bash" "case \"\$*\" in *\"remote list\"*) printf \"origin stubremote\\n\"; exit 0;; esac" "exit 0" > "$probe/bin/bd" || probe_fail "cannot plant ok bd stub"
+  printf "%s\n" "#!/bin/bash" "case \" \$* \" in" " *\" branch -a \"*) printf \"  remotes/origin/main\\n\"; exit 0;;" " *\" branch \"*) printf \"* main\\n\"; exit 0;;" " *\" status \"*) echo \"dolt stub: status exploded\" >&2; exit 1;;" "esac" "exit 0" > "$probe/bin/dolt" || probe_fail "cannot plant dolt stub"
+  chmod +x "$probe/bin/bd" "$probe/bin/dolt" || probe_fail "cannot chmod stubs"
+  rc=0
+  out=$(cd "$probe" && HARNESS_PROJECT="$probe" PATH="$probe/bin:$PATH" bash "$top/template/scripts/ledger-push.sh" --check 2>&1) || rc=$?
+  [ "$rc" -eq 0 ] || probe_fail "ledger-push --check failed on a failing dolt"
+  echo "$out" | grep -q "dolt status" || probe_fail "failing dolt status never named"
+  echo "$out" | grep -q "dolt stub" || probe_fail "dolt own error never shown"
+  if echo "$out" | grep -q "uncommitted bead changes"; then probe_fail "failing dolt status misread as uncommitted changes"; fi
+  printf "%s\n" "#!/bin/bash" "case \" \$* \" in" " *\" branch -a \"*) printf \"  remotes/origin/main\\n\"; exit 0;;" " *\" branch \"*) echo \"dolt stub: branch exploded\" >&2; exit 1;;" " *\" status \"*) printf \"nothing to commit, working tree clean\\n\"; exit 0;;" " *\" log \"*) printf \"abc123 stub commit\\n\"; exit 0;;" "esac" "exit 0" > "$probe/bin/dolt" || probe_fail "cannot plant branch-failing dolt stub"
+  chmod +x "$probe/bin/dolt" || probe_fail "cannot chmod dolt stub"
+  rc=0
+  out=$(cd "$probe" && HARNESS_PROJECT="$probe" PATH="$probe/bin:$PATH" bash "$top/template/scripts/ledger-push.sh" --check 2>&1) || rc=$?
+  [ "$rc" -eq 0 ] || probe_fail "ledger-push --check failed on a failing dolt branch"
+  echo "$out" | grep -q "cannot read the ledger branch" || probe_fail "failing dolt branch never named"
+  echo "$out" | grep -q "dolt stub" || probe_fail "dolt branch own error never shown"
+  if echo "$out" | grep -q "never pushed to origin"; then probe_fail "failing dolt branch misread as never pushed"; fi
+  printf "%s\n" "#!/bin/bash" "case \" \$* \" in" " *\" branch -a \"*) echo \"dolt stub: branch -a exploded\" >&2; exit 1;;" " *\" branch \"*) printf \"* main\\n\"; exit 0;;" " *\" status \"*) printf \"nothing to commit, working tree clean\\n\"; exit 0;;" " *\" log \"*) printf \"abc123 stub commit\\n\"; exit 0;;" "esac" "exit 0" > "$probe/bin/dolt" || probe_fail "cannot plant branch-a-failing dolt stub"
+  chmod +x "$probe/bin/dolt" || probe_fail "cannot chmod dolt stub"
+  rc=0
+  out=$(cd "$probe" && HARNESS_PROJECT="$probe" PATH="$probe/bin:$PATH" bash "$top/template/scripts/ledger-push.sh" --check 2>&1) || rc=$?
+  [ "$rc" -eq 0 ] || probe_fail "ledger-push --check failed on a failing dolt branch -a"
+  echo "$out" | grep -q "remote branches" || probe_fail "failing dolt branch -a never named"
+  echo "$out" | grep -q "dolt stub" || probe_fail "dolt branch -a own error never shown"
+  if echo "$out" | grep -q "never pushed to origin"; then probe_fail "failing dolt branch -a misread as never pushed"; fi
+  printf "%s\n" "#!/bin/bash" "case \" \$* \" in" " *\" branch -a \"*) printf \"  remotes/origin/main\\n\"; exit 0;;" " *\" branch \"*) printf \"* main\\n\"; exit 0;;" " *\" status \"*) printf \"nothing to commit, working tree clean\\n\"; exit 0;;" " *\" log \"*) echo \"dolt stub: log exploded\" >&2; exit 1;;" "esac" "exit 0" > "$probe/bin/dolt" || probe_fail "cannot plant log-failing dolt stub"
+  chmod +x "$probe/bin/dolt" || probe_fail "cannot chmod dolt stub"
+  rc=0
+  out=$(cd "$probe" && HARNESS_PROJECT="$probe" PATH="$probe/bin:$PATH" bash "$top/template/scripts/ledger-push.sh" --check 2>&1) || rc=$?
+  [ "$rc" -eq 0 ] || probe_fail "ledger-push --check failed on a failing dolt log"
+  echo "$out" | grep -q "how far the ledger is ahead" || probe_fail "failing dolt log never named"
+  echo "$out" | grep -q "dolt stub" || probe_fail "dolt log own error never shown"
+  if echo "$out" | grep -q "never pushed to origin"; then probe_fail "failing dolt log misread as never pushed"; fi
+  printf "%s\n" "#!/bin/bash" "case \" \$* \" in" " *\" branch -a \"*) printf \"  remotes/origin/main\\n\"; exit 0;;" " *\" branch \"*) printf \"* main\\n\"; exit 0;;" " *\" status \"*) printf \"nothing to commit, working tree clean\\n\"; exit 0;;" " *\" log \"*) exit 0;;" "esac" "exit 0" > "$probe/bin/dolt" || probe_fail "cannot plant in-sync dolt stub"
+  chmod +x "$probe/bin/dolt" || probe_fail "cannot chmod dolt stub"
+  rc=0
+  out=$(cd "$probe" && HARNESS_PROJECT="$probe" PATH="$probe/bin:$PATH" bash "$top/template/scripts/ledger-push.sh" --check 2>&1) || rc=$?
+  [ "$rc" -eq 0 ] || probe_fail "ledger-push --check failed on an in-sync ledger"
+  [ -z "$out" ] || probe_fail "in-sync ledger was not silent"
+  printf "%s\n" "#!/bin/bash" "case \" \$* \" in" " *\" branch -a \"*) printf \"  remotes/origin/main\\n\"; exit 0;;" " *\" branch \"*) printf \"* main\\n\"; exit 0;;" " *\" status \"*) printf \"nothing to commit, working tree clean\\n\"; exit 0;;" " *\" log \"*) printf \"abc123 one\\n\"; printf \"def456 two\\n\"; exit 0;;" "esac" "exit 0" > "$probe/bin/dolt" || probe_fail "cannot plant ahead dolt stub"
+  chmod +x "$probe/bin/dolt" || probe_fail "cannot chmod dolt stub"
+  rc=0
+  out=$(cd "$probe" && HARNESS_PROJECT="$probe" PATH="$probe/bin:$PATH" bash "$top/template/scripts/ledger-push.sh" --check 2>&1) || rc=$?
+  [ "$rc" -eq 0 ] || probe_fail "ledger-push --check failed on an ahead ledger"
+  echo "$out" | grep -qF "2 commit(s) ahead" || probe_fail "two ahead commits never named"
+  printf "%s\n" "#!/bin/bash" "case \" \$* \" in" " *\" branch -a \"*) printf \"* main\\n\"; exit 0;;" " *\" branch \"*) printf \"* main\\n\"; exit 0;;" " *\" status \"*) printf \"nothing to commit, working tree clean\\n\"; exit 0;;" " *\" log \"*) exit 0;;" "esac" "exit 0" > "$probe/bin/dolt" || probe_fail "cannot plant never-pushed dolt stub"
+  chmod +x "$probe/bin/dolt" || probe_fail "cannot chmod dolt stub"
+  rc=0
+  out=$(cd "$probe" && HARNESS_PROJECT="$probe" PATH="$probe/bin:$PATH" bash "$top/template/scripts/ledger-push.sh" --check 2>&1) || rc=$?
+  [ "$rc" -eq 0 ] || probe_fail "ledger-push --check failed on a never-pushed ledger"
+  echo "$out" | grep -q "never pushed to origin" || probe_fail "never-pushed ledger never named"
+  printf "%s\n" "#!/bin/bash" "case \" \$* \" in" " *\" branch -a \"*) printf \"  remotes/origin/main\\n\"; exit 0;;" " *\" branch \"*) printf \"* main\\n\"; exit 0;;" " *\" status \"*) printf \"modified: beads table\\n\"; exit 0;;" " *\" log \"*) exit 0;;" "esac" "exit 0" > "$probe/bin/dolt" || probe_fail "cannot plant uncommitted dolt stub"
+  chmod +x "$probe/bin/dolt" || probe_fail "cannot chmod dolt stub"
+  rc=0
+  out=$(cd "$probe" && HARNESS_PROJECT="$probe" PATH="$probe/bin:$PATH" bash "$top/template/scripts/ledger-push.sh" --check 2>&1) || rc=$?
+  [ "$rc" -eq 0 ] || probe_fail "ledger-push --check failed on an uncommitted ledger"
+  echo "$out" | grep -q "uncommitted bead changes" || probe_fail "uncommitted ledger never named"
+  printf "%s\n" "#!/bin/bash" "case \"\$*\" in *\"remote list\"*) printf \"upstream stubremote\\n\"; exit 0;; esac" "exit 0" > "$probe/bin/bd" || probe_fail "cannot plant no-origin bd stub"
+  chmod +x "$probe/bin/bd" || probe_fail "cannot chmod bd stub"
+  rc=0
+  out=$(cd "$probe" && HARNESS_PROJECT="$probe" PATH="$probe/bin:$PATH" bash "$top/template/scripts/ledger-push.sh" --check 2>&1) || rc=$?
+  [ "$rc" -eq 0 ] || probe_fail "ledger-push --check failed on a missing-origin ledger"
+  echo "$out" | grep -q "never left this machine" || probe_fail "missing origin never named as never left this machine"
+  printf "%s\n" "#!/bin/bash" "echo \"bd stub: non-check failure\" >&2" "exit 1" > "$probe/bin/bd" || probe_fail "cannot plant non-check failing bd stub"
+  chmod +x "$probe/bin/bd" || probe_fail "cannot chmod bd stub"
+  rc=0
+  out=$(cd "$probe" && HARNESS_PROJECT="$probe" PATH="$probe/bin:$PATH" bash "$top/template/scripts/ledger-push.sh" 2>&1) || rc=$?
+  [ "$rc" -eq 1 ] || probe_fail "non-check ledger-push never failed on a failing bd"
+  echo "$out" | grep -q "cannot read the Dolt remote" || probe_fail "non-check failure never named the bd failure"
+  echo "$out" | grep -q "bd stub" || probe_fail "non-check bd own error never shown"
+  if echo "$out" | grep -q "no Dolt remote"; then probe_fail "non-check failing bd misread as no Dolt remote"; fi'
+
+# Same misread in the commit hook: an unmigrated ledger made `bd show` fail,
+# and every failure read as "no such bead". Only a clean not-found may say so.
+probe_step --when "template/scripts/hooks/commit-msg" "commit-msg names a migration failure, not a missing bead" bash -c '
+  PROBE_SCENARIO="commit-msg names a migration failure, not a missing bead"
+  top="$PWD"
+  base="$(mktemp -d)" || probe_fail "mktemp failed"
+  trap "rm -rf \"$base\"" EXIT
+  probe="$base/projx"
+  mkdir -p "$probe" "$base/bin" || probe_fail "cannot make stub project"
+  git init -q "$probe" || probe_fail "git init failed"
+  printf "%s\n" "probe work pro-1234" > "$base/msg.txt" || probe_fail "cannot write commit message"
+  printf "%s\n" "#!/bin/bash" "case \"\$1\" in" " list) printf \"[]\\n\"; exit 0;;" " show) echo \"Error: schema too old, migration required\" >&2; exit 1;;" "esac" "exit 0" > "$base/bin/bd" || probe_fail "cannot plant migration bd stub"
+  chmod +x "$base/bin/bd" || probe_fail "cannot chmod stub"
+  rc=0
+  out=$(cd "$probe" && PATH="$base/bin:$PATH" bash "$top/template/scripts/hooks/commit-msg" "$base/msg.txt" 2>&1) || rc=$?
+  [ "$rc" -eq 1 ] || probe_fail "hook never rejected the migration case"
+  echo "$out" | grep -qi "migrat" || probe_fail "migration never named"
+  echo "$out" | grep -q "bd migrate" || probe_fail "bd migrate remedy never named"
+  if echo "$out" | grep -q "no such bead"; then probe_fail "migration misread as a missing bead"; fi
+  printf "%s\n" "#!/bin/bash" "case \"\$1\" in" " list) printf \"[]\\n\"; exit 0;;" " show) echo \"Issue pro-1234 not found\" >&2; exit 1;;" "esac" "exit 0" > "$base/bin/bd" || probe_fail "cannot plant not-found bd stub"
+  chmod +x "$base/bin/bd" || probe_fail "cannot chmod stub"
+  rc=0
+  out=$(cd "$probe" && PATH="$base/bin:$PATH" bash "$top/template/scripts/hooks/commit-msg" "$base/msg.txt" 2>&1) || rc=$?
+  [ "$rc" -eq 1 ] || probe_fail "hook never rejected the not-found case"
+  echo "$out" | grep -q "no such bead" || probe_fail "clean not-found never said no such bead"
+  printf "%s\n" "#!/bin/bash" "case \"\$1\" in" " list) printf \"[]\\n\"; exit 0;;" " show) echo \"Error: embedded dolt database not found at /tmp/probe/.beads/embeddeddolt\" >&2; exit 1;;" "esac" "exit 0" > "$base/bin/bd" || probe_fail "cannot plant generic-failure bd stub"
+  chmod +x "$base/bin/bd" || probe_fail "cannot chmod stub"
+  rc=0
+  out=$(cd "$probe" && PATH="$base/bin:$PATH" bash "$top/template/scripts/hooks/commit-msg" "$base/msg.txt" 2>&1) || rc=$?
+  [ "$rc" -eq 1 ] || probe_fail "hook never rejected the generic-failure case"
+  echo "$out" | grep -q "could not verify bead" || probe_fail "generic failure never said it could not verify"
+  echo "$out" | grep -q "bd show" || probe_fail "generic failure never named bd show"
+  if echo "$out" | grep -q "no such bead"; then probe_fail "generic failure misread as a missing bead"; fi
+  printf "%s\n" "#!/bin/bash" "case \"\$1\" in" " list) printf \"[]\\n\"; exit 0;;" " show) echo \"Error: embedded dolt database is locked\" >&2; echo \"Hint: stop other bd processes and retry\" >&2; exit 1;;" "esac" "exit 0" > "$base/bin/bd" || probe_fail "cannot plant two-line bd stub"
+  chmod +x "$base/bin/bd" || probe_fail "cannot chmod stub"
+  rc=0
+  out=$(cd "$probe" && PATH="$base/bin:$PATH" bash "$top/template/scripts/hooks/commit-msg" "$base/msg.txt" 2>&1) || rc=$?
+  [ "$rc" -eq 1 ] || probe_fail "hook never rejected the two-line failure case"
+  echo "$out" | grep -q "could not verify bead" || probe_fail "two-line failure never said it could not verify"
+  echo "$out" | grep -qF "Error: embedded dolt database is locked" || probe_fail "two-line error line never shown"
+  echo "$out" | grep -qF "Hint: stop other bd processes and retry" || probe_fail "two-line hint line never shown"
+  if echo "$out" | grep -q "no such bead"; then probe_fail "two-line failure misread as a missing bead"; fi
+  printf "%s\n" "#!/bin/bash" "case \"\$1\" in" " list) printf \"[]\\n\"; exit 0;;" " show) exit 1;;" "esac" "exit 0" > "$base/bin/bd" || probe_fail "cannot plant silent bd stub"
+  chmod +x "$base/bin/bd" || probe_fail "cannot chmod stub"
+  rc=0
+  out=$(cd "$probe" && PATH="$base/bin:$PATH" bash "$top/template/scripts/hooks/commit-msg" "$base/msg.txt" 2>&1) || rc=$?
+  [ "$rc" -eq 1 ] || probe_fail "hook never rejected the silent failure case"
+  echo "$out" | grep -q "could not verify bead" || probe_fail "silent failure never said it could not verify"
+  if echo "$out" | grep -q "no such bead"; then probe_fail "silent failure misread as a missing bead"; fi'
+
+# bd 1.4.0 init leaves .cursor/hooks.json and .cursor/rules/beads.mdc in every
+# fresh install. They are bd-init files, not the project's: a fresh install
+# carries none, a project that already had .cursor files keeps them all, and
+# pre-existing copies at the two bd paths are restored byte-for-byte.
+probe_step --when "bin/* commands/add.sh commands/lib/*" "add removes bd-init cursor leftovers" bash -c '
+  PROBE_SCENARIO="add removes bd-init cursor leftovers"
+  fresh_probe || probe_fail "fresh probe failed"
+  out=$(bin/harness add "$probe" 2>&1) || probe_fail "add failed on a fresh project"
+  if [ -d "$probe/.cursor" ]; then
+    leftovers=$(find "$probe/.cursor" -type f -print)
+    [ -z "$leftovers" ] || probe_fail "fresh install left .cursor files behind"
+  fi
+  case "$out" in *"could not prune"*) probe_fail "fresh add warned it could not prune";; esac
+  [ ! -d "$probe/.cursor/rules" ] || probe_fail "bd-created rules directory survived a fresh install"
+  [ ! -d "$probe/.cursor" ] || probe_fail "bd-created .cursor directory survived a fresh install"
+  rm -rf "$probe" || probe_fail "cannot clear first probe"
+  fresh_probe || probe_fail "second fresh probe failed"
+  mkdir -p "$probe/.cursor/rules" "$probe/.cursor/keep-empty" || probe_fail "cannot plant existing cursor files"
+  printf "%s\n" "mine" > "$probe/.cursor/rules/custom" || probe_fail "cannot write existing cursor file"
+  printf "%s\n" "{\"my\":\"custom hooks\"}" > "$probe/.cursor/hooks.json" || probe_fail "cannot write existing hooks.json"
+  printf "%s\n" "my custom beads rules" > "$probe/.cursor/rules/beads.mdc" || probe_fail "cannot write existing beads.mdc"
+  out=$(bin/harness add "$probe" 2>&1) || probe_fail "add failed with existing cursor files"
+  [ -f "$probe/.cursor/rules/custom" ] || probe_fail "pre-existing cursor file was removed"
+  grep -q "^mine$" "$probe/.cursor/rules/custom" || probe_fail "pre-existing cursor file was rewritten"
+  [ -d "$probe/.cursor/keep-empty" ] || probe_fail "pre-existing empty cursor directory was pruned"
+  [ -f "$probe/.cursor/hooks.json" ] || probe_fail "pre-existing hooks.json was removed"
+  grep -qxF "{\"my\":\"custom hooks\"}" "$probe/.cursor/hooks.json" || probe_fail "bd init overwrote pre-existing hooks.json"
+  [ -f "$probe/.cursor/rules/beads.mdc" ] || probe_fail "pre-existing beads.mdc was removed"
+  grep -qxF "my custom beads rules" "$probe/.cursor/rules/beads.mdc" || probe_fail "bd init overwrote pre-existing beads.mdc"
+  rm -rf "$probe" || probe_fail "cannot clear second probe"
+  fresh_probe || probe_fail "partial probe failed"
+  mkdir -p "$probe/.cursor" || probe_fail "cannot plant partial cursor files"
+  printf "%s\n" "{\"only\":\"custom hooks\"}" > "$probe/.cursor/hooks.json" || probe_fail "cannot write partial hooks.json"
+  out=$(bin/harness add "$probe" 2>&1) || probe_fail "add failed with only a custom hooks.json"
+  grep -qxF "{\"only\":\"custom hooks\"}" "$probe/.cursor/hooks.json" || probe_fail "bd init overwrote the only pre-existing hooks.json"
+  if [ -e "$probe/.cursor/rules/beads.mdc" ]; then probe_fail "bd init beads.mdc survived a partial install"; fi
+  [ ! -d "$probe/.cursor/rules" ] || probe_fail "bd-created rules directory survived a partial install"
+  rm -rf "$probe" || probe_fail "cannot clear partial probe"
+  fresh_probe || probe_fail "symlink probe failed"
+  cursor_real="$(mktemp -d)" || probe_fail "cannot make symlinked cursor target"
+  mkdir -p "$cursor_real/rules" || probe_fail "cannot plant symlinked cursor files"
+  printf "%s\n" "my custom beads rules" > "$cursor_real/rules/beads.mdc" || probe_fail "cannot write symlinked beads.mdc"
+  printf "%s\n" "mine" > "$cursor_real/rules/custom" || probe_fail "cannot write symlinked custom file"
+  ln -s "$cursor_real" "$probe/.cursor" || probe_fail "cannot symlink .cursor"
+  out=$(bin/harness add "$probe" 2>&1) || probe_fail "add failed with a symlinked .cursor"
+  grep -qxF "my custom beads rules" "$cursor_real/rules/beads.mdc" || probe_fail "bd init overwrote pre-existing beads.mdc through the symlink"
+  grep -q "^mine$" "$cursor_real/rules/custom" || probe_fail "pre-existing cursor file rewritten through the symlink"
+  if [ -e "$cursor_real/hooks.json" ]; then probe_fail "bd init hooks.json survived through the symlink"; fi
+  rm -rf "$cursor_real" || probe_fail "cannot clear symlinked cursor target"
+  rm -rf "$probe" || probe_fail "cannot clear symlink probe"
+  fresh_probe || probe_fail "exit-before-cleanup probe failed"
+  mkdir -p "$probe/.cursor/rules" "$probe/.beads" || probe_fail "cannot plant exit-before-cleanup files"
+  printf "%s\n" "{\"exit-before-cleanup\":\"hooks\"}" > "$probe/.cursor/hooks.json" || probe_fail "cannot write exit-before-cleanup hooks.json"
+  printf "%s\n" "exit-before-cleanup beads rules" > "$probe/.cursor/rules/beads.mdc" || probe_fail "cannot write exit-before-cleanup beads.mdc"
+  printf "%s\n" "export:" "  auto: true" > "$probe/.beads/config.local.yaml" || probe_fail "cannot write export.auto override"
+  rc=0
+  out=$(bin/harness add "$probe" 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || probe_fail "add never failed on the export.auto override"
+  grep -qxF "{\"exit-before-cleanup\":\"hooks\"}" "$probe/.cursor/hooks.json" || probe_fail "hooks.json was lost on an exit before cleanup"
+  grep -qxF "exit-before-cleanup beads rules" "$probe/.cursor/rules/beads.mdc" || probe_fail "beads.mdc was lost on an exit before cleanup"'
+
 if [ "$mode" != "--quick" ]; then
   step "cli lists commands" bash -c 'bin/harness | grep -q "^  add"'
 fi

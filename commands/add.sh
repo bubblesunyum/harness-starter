@@ -110,6 +110,111 @@ had_codex_beads=0
 if [ -e "$target/.agents/skills/beads" ] || [ -L "$target/.agents/skills/beads" ]; then
   had_codex_beads=1
 fi
+# bd 1.4.0's init creates exactly these two .cursor files — the known list,
+# kept in this one place. The fresh-install probe asserting no .cursor files
+# remain is the tripwire: if a future bd adds another, that probe fails loudly
+# and this list must grow with it. Snapshot any pre-existing copies here,
+# before bd init can overwrite or merge over them. cursor_finish, armed as
+# the EXIT trap below, restores them byte-for-byte on any exit after bd init
+# ran — a failure (or Ctrl-C) between init overwriting the project's files
+# and the end of the install must not lose them to an orphaned snapshot.
+# cursor_cleanup is armed just before a fresh bd init is attempted, so the
+# restore contract is: restored on any exit after bd init ran, attempted or
+# not. Anything else under .cursor is never touched, except that prune may
+# remove empty directories bd init left behind — only ones not present
+# before the install (cursor_before_dirs), and never through a symlink.
+cursor_bd_files='.cursor/hooks.json
+.cursor/rules/beads.mdc'
+cursor_snapshot_dir=""
+cursor_cleanup=0
+cursor_before_dirs=""
+cursor_finish() {
+  local was_cleanup="$cursor_cleanup" snapshot_dir="$cursor_snapshot_dir"
+  local rel="" dir="" empty_dirs="" removed_any=0
+  local restore_failed=0 prune_failed=0
+  # Clearing both flags up front makes a re-entry a no-op: an EXIT trap
+  # firing after an explicit run cannot double-restore or double-remove.
+  cursor_cleanup=0
+  cursor_snapshot_dir=""
+  if [ "$was_cleanup" -eq 1 ]; then
+    while IFS= read -r rel; do
+      [ -n "$rel" ] || continue
+      if [ -n "$snapshot_dir" ] && [ -f "$snapshot_dir/$rel" ]; then
+        if ! mkdir -p "$(dirname "$target/$rel")" || ! cp "$snapshot_dir/$rel" "$target/$rel"; then
+          echo "✗ could not restore $target/$rel from its pre-install snapshot at $snapshot_dir — your original is there; copy it back by hand." >&2
+          restore_failed=1
+        fi
+      else
+        if ! rm -f "$target/$rel"; then
+          echo "  ! could not remove bd init's $target/$rel — remove it by hand." >&2
+        fi
+      fi
+    done <<< "$cursor_bd_files"
+    if [ -d "$target/.cursor" ] && [ ! -L "$target/.cursor" ]; then
+      # Collect the empty dirs first (deepest-first), then rmdir only those
+      # not in the before-list: a pre-existing empty dir the project kept on
+      # purpose survives, one bd init left behind does not. Repeat because
+      # removing a deepest empty dir can leave its parent empty.
+      while :; do
+        [ -d "$target/.cursor" ] || break
+        if ! empty_dirs="$(cd "$target" && find .cursor -depth -type d -empty -print 2>/dev/null)"; then
+          prune_failed=1
+          break
+        fi
+        [ -n "$empty_dirs" ] || break
+        removed_any=0
+        while IFS= read -r dir; do
+          [ -n "$dir" ] || continue
+          if printf '%s\n' "$cursor_before_dirs" | grep -qxF "$dir" >/dev/null 2>&1; then
+            continue
+          fi
+          if rmdir "$target/$dir" 2>/dev/null; then
+            removed_any=1
+          else
+            prune_failed=1
+          fi
+        done <<< "$empty_dirs"
+        [ "$removed_any" -eq 1 ] || break
+      done
+      if [ "$prune_failed" -eq 1 ]; then
+        echo "  ! could not prune empty .cursor directories — check $target/.cursor" >&2
+      fi
+    fi
+  fi
+  # The one place the snapshot dir is removed. On a failed restore it stays
+  # on disk at the path just named, so the original can still be copied back
+  # by hand; with no cleanup armed (bd init never ran) it is simply removed.
+  if [ "$restore_failed" -eq 0 ] && [ -n "$snapshot_dir" ]; then
+    if ! rm -rf "$snapshot_dir"; then
+      echo "  ! could not remove the .cursor pre-install snapshot at $snapshot_dir — remove it by hand." >&2
+    fi
+  fi
+  cursor_cleanup=0
+  cursor_snapshot_dir=""
+  return 0
+}
+trap cursor_finish EXIT
+while IFS= read -r rel; do
+  [ -n "$rel" ] || continue
+  if [ -f "$target/$rel" ]; then
+    if [ -z "$cursor_snapshot_dir" ]; then
+      cursor_snapshot_dir="$(mktemp -d "${TMPDIR:-/tmp}/harness-cursor-snapshot-XXXXXX")" || {
+        echo "✗ cannot snapshot $target/$rel — refusing to let bd init overwrite it unseen." >&2
+        exit 1
+      }
+    fi
+    mkdir -p "$cursor_snapshot_dir/$(dirname "$rel")" ||
+      { echo "✗ cannot snapshot $target/$rel — refusing to let bd init overwrite it unseen." >&2; exit 1; }
+    cp "$target/$rel" "$cursor_snapshot_dir/$rel" ||
+      { echo "✗ cannot snapshot $target/$rel — refusing to let bd init overwrite it unseen." >&2; exit 1; }
+  fi
+done <<< "$cursor_bd_files"
+if [ -d "$target/.cursor" ] && [ ! -L "$target/.cursor" ]; then
+  cursor_before_dirs="$(cd "$target" && find .cursor -type d -print)" || {
+    echo "✗ cannot snapshot $target/.cursor directories — refusing to let bd init overwrite it unseen." >&2
+    exit 1
+  }
+fi
 # Installing into the starter itself is allowed on purpose — that is how the
 # harness gets worked on with the harness. It is not free of a trap; see
 # "Working on the starter" in the README.
@@ -272,6 +377,12 @@ if command -v bd >/dev/null 2>&1; then
   # Keyed on whether a prefix came back above, not on `.beads` existing: the
   # directory can be there with no database behind it, and reporting that as an
   # initialised ledger is how you find out later, one failing `bd` at a time.
+  # Arm the .cursor restore before bd init is even attempted: a failed init
+  # may already have overwritten the project's files, and restore-on-exit is
+  # then still correct.
+  if [ -z "$existing_prefix" ]; then
+    cursor_cleanup=1
+  fi
   if [ -n "$existing_prefix" ]; then
     if harness_verify_ledger; then
       echo "  ledger already initialised ($prefix-)"
@@ -617,7 +728,8 @@ if [ "$had_codex_beads" -eq 0 ] && [ -d "$target/.agents/skills/beads" ] &&
 fi
 
 # Linked at install time, not on first run: Claude Code only discovers skills
-# present at launch. And linked only now, after bd init and the cleanup above:
+# present at launch. And linked only now, after bd init (the .cursor cleanup
+# rides the EXIT trap in cursor_finish, so it runs whenever this script exits):
 # bd init writes .agents/skills/beads/SKILL.md, and with the links already in
 # place that write lands through them in the SHARED checkout's beads skill.
 echo "  linking the shared skills"

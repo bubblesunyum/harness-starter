@@ -27,13 +27,39 @@ ledger_datadir() {
   return 1
 }
 
+# The last two lines of a failing command's own output, shown as detail under
+# ours so the real cause is named rather than guessed at. Last, not first:
+# real bd 1.4.0 warns first (permission/config lines) and errors last, so
+# showing the head would print the warning and truncate the error.
+err_lines() {
+  if [ -n "${1:-}" ]; then
+    printf '%s\n' "$1" | tail -n 2
+  else
+    printf '%s\n' "(no output)"
+  fi
+}
+
 ledger_check() {
+  local remote_out="" remote_rc=0 status_out="" status_rc=0
+  local branch_out="" branch_rc=0 remote_branches_out="" remote_branches_rc=0
+  local log_out="" log_rc=0 dir="" branch="" ahead=""
   # The dispatched project first, so --check reports on the ledger a push would
   # act on rather than whatever checkout the caller's cwd happens to be in.
   cd "${HARNESS_PROJECT:-$(git rev-parse --show-toplevel 2>/dev/null || true)}" 2>/dev/null || return 0
   command -v bd >/dev/null 2>&1 || return 0
   [ -d .beads/embeddeddolt ] || return 0
-  if ! bd dolt remote list 2>/dev/null | grep -q '^origin'; then
+  # A failed `bd dolt remote list` is not a missing remote: an unmigrated
+  # ledger or a broken bd says so itself, and naming that beats claiming the
+  # beads never left this machine. Only a successful list with no origin
+  # line earns the never-left lines below.
+  remote_out="$(bd dolt remote list 2>&1)" || remote_rc=$?
+  if [ "$remote_rc" -ne 0 ]; then
+    echo "push the ledger: cannot read the Dolt remote — 'bd dolt remote list' failed:"
+    err_lines "$remote_out" | sed 's/^/  /' || true
+    echo "  Run it yourself and fix that first."
+    return 0
+  fi
+  if ! printf '%s\n' "$remote_out" | grep -q '^origin'; then
     if [ -z "$(git remote get-url origin 2>/dev/null)" ]; then
       echo "push the ledger: no git origin, so no Dolt remote — the beads have never left this machine. Once the repo has an origin, wire it (bd dolt remote add origin git+<the origin URL>), then run scripts/harness ledger-push."
     else
@@ -45,19 +71,47 @@ ledger_check() {
   # than wrong — the no-remote line above is the one that must always fire.
   command -v dolt >/dev/null 2>&1 || return 0
   dir="$(ledger_datadir)" || return 0
-  if ! dolt --data-dir "$dir" status 2>/dev/null | grep -q "nothing to commit, working tree clean"; then
+  status_out="$(dolt --data-dir "$dir" status 2>&1)" || status_rc=$?
+  if [ "$status_rc" -ne 0 ]; then
+    echo "push the ledger: cannot read the ledger status — 'dolt status' failed:"
+    err_lines "$status_out" | sed 's/^/  /' || true
+    return 0
+  fi
+  if ! printf '%s\n' "$status_out" | grep -q "nothing to commit, working tree clean"; then
     echo "push the ledger: uncommitted bead changes — run bd dolt commit, then scripts/harness ledger-push."
   fi
-  branch="$(dolt --data-dir "$dir" branch 2>/dev/null | awk '/^\*/ { print $2 }')"
+  branch_out="$(dolt --data-dir "$dir" branch 2>&1)" || branch_rc=$?
+  if [ "$branch_rc" -ne 0 ]; then
+    echo "push the ledger: cannot read the ledger branch — 'dolt branch' failed:"
+    err_lines "$branch_out" | sed 's/^/  /' || true
+    return 0
+  fi
+  branch="$(printf '%s\n' "$branch_out" | awk '/^\*/ { print $2 }')"
   [ -n "${branch:-}" ] || return 0
+  remote_branches_out="$(dolt --data-dir "$dir" branch -a 2>&1)" || remote_branches_rc=$?
+  if [ "$remote_branches_rc" -ne 0 ]; then
+    echo "push the ledger: cannot read the ledger's remote branches — 'dolt branch -a' failed:"
+    err_lines "$remote_branches_out" | sed 's/^/  /' || true
+    return 0
+  fi
   # Exact match on the last field: a substring test calls origin/main present
   # when only origin/main2 exists, and the ledger that was never pushed reads
   # as silent — the one outcome this check exists to prevent.
-  if ! dolt --data-dir "$dir" branch -a 2>/dev/null | awk '{ print $NF }' | grep -q -x -F "remotes/origin/$branch"; then
+  if ! printf '%s\n' "$remote_branches_out" | awk '{ print $NF }' | grep -q -x -F "remotes/origin/$branch"; then
     echo "push the ledger: never pushed to origin — the beads are still only on this machine. Run scripts/harness ledger-push."
     return 0
   fi
-  ahead="$(dolt --data-dir "$dir" log "origin/$branch..$branch" --oneline 2>/dev/null | wc -l | tr -d ' ')"
+  log_out="$(dolt --data-dir "$dir" log "origin/$branch..$branch" --oneline 2>&1)" || log_rc=$?
+  if [ "$log_rc" -ne 0 ]; then
+    echo "push the ledger: cannot read how far the ledger is ahead — 'dolt log' failed:"
+    err_lines "$log_out" | sed 's/^/  /' || true
+    return 0
+  fi
+  if [ -z "$log_out" ]; then
+    ahead=0
+  else
+    ahead="$(printf '%s\n' "$log_out" | wc -l | tr -d ' ')"
+  fi
   if [ -n "$ahead" ] && [ "$ahead" -gt 0 ] 2>/dev/null; then
     echo "push the ledger: $ahead commit(s) ahead of origin — run scripts/harness ledger-push."
   fi
@@ -83,8 +137,18 @@ command -v bd >/dev/null 2>&1 || {
 
 # Checked before pushing rather than letting `bd dolt push` fail, because its
 # own message for this case names a remote that isn't configured, which reads
-# like a network problem and sends you looking in the wrong place.
-if ! bd dolt remote list 2>/dev/null | grep -q '^origin'; then
+# like a network problem and sends you looking in the wrong place. A failed
+# list is not a missing remote — name bd's own error instead.
+remote_out=""
+remote_rc=0
+remote_out="$(bd dolt remote list 2>&1)" || remote_rc=$?
+if [ "$remote_rc" -ne 0 ]; then
+  echo "✗ cannot read the Dolt remote — 'bd dolt remote list' failed:" >&2
+  err_lines "$remote_out" | sed 's/^/  /' >&2 || true
+  echo "  Run it yourself and fix that first." >&2
+  exit 1
+fi
+if ! printf '%s\n' "$remote_out" | grep -q '^origin'; then
   echo "✗ no Dolt remote — the ledger has never left this machine." >&2
   echo "  Wire it to the repo's own origin, then re-run:" >&2
   echo "      bd dolt remote add origin git+\$(git remote get-url origin)" >&2

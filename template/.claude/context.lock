@@ -5,7 +5,7 @@
     ".claude/agents/reviewer-correctness.md": "3c1250aa822d14fd",
     ".claude/agents/reviewer-design.md": "567f0d3780b6f026",
     ".claude/agents/reviewer-taste.md": "6374618e13f3b517",
-    ".claude/skills/workflow/SKILL.md": "81ff011342031c90",
+    ".claude/skills/workflow/SKILL.md": "f6a145e49eef3c4a",
     "doc": "e768b8406abecb46",
     "scripts/agent.py": "111f4cb4658cc87c",
     "scripts/brief.sh": "fd3f7c1625d25fe7",
@@ -45,7 +45,7 @@
     "scripts/wrap-up.sh": "981e3377c46cebf7"
   },
   ".claude/skills/workflow/SKILL.md": {
-    "doc": "81ff011342031c90",
+    "doc": "f6a145e49eef3c4a",
     "\u2026": ""
   }
 }
