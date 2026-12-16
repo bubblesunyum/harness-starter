@@ -6,3 +6,4 @@
 {"bead": "har-hn0t", "kind": "reflect-handled", "packet": ".tmp/reflect-20261210-001728-96359.md", "ts": "2026-12-15T21:44:15Z", "why": "zero candidates"}
 {"bead": "har-p7gf", "head": "4c1cb3f3cddaa3bb0ee71e89551678ff681d98ef", "kind": "reflect-deferred", "packet": ".tmp/reflect-20261215-164240-76141.md", "start": "4c1cb3f3cddaa3bb0ee71e89551678ff681d98ef", "ts": "2026-12-15T22:42:40Z"}
 {"bead": "har-dmnj", "head": "76ea76ceab7583b5a22eefd3733d1ba044c53031", "kind": "reflect-deferred", "packet": ".tmp/reflect-20261215-182048-21509.md", "start": "76ea76ceab7583b5a22eefd3733d1ba044c53031", "ts": "2026-12-16T00:20:48Z"}
+{"bead": "har-kwor", "head": "f0a6e60819e87dac5030137fb91bcb72cd293640", "kind": "reflect-deferred", "packet": ".tmp/reflect-20261215-183111-73888.md", "start": "none", "ts": "2026-12-16T00:31:11Z"}

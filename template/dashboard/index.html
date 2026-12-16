@@ -5219,8 +5219,10 @@
       // checkout that started it (identity's root, not the viewed root, which
       // moves on switch). No `dashboard down`: old boards that lost their
       // claim have nothing for it to read.
+      // scripts/h, not scripts/harness: older installs have only the former,
+      // and a missing launcher would leave the board killed and not restarted.
       function restartCommand(root, port) {
-        return `cd ${shellQuote(root)} && lsof -ti tcp:${port} -sTCP:LISTEN | xargs kill; sleep 1; scripts/harness dashboard --port ${port}`
+        return `cd ${shellQuote(root)} && lsof -ti tcp:${port} -sTCP:LISTEN | xargs kill; sleep 1; scripts/h dashboard --port ${port}`
       }
       let _identityRoot = null
       let _identityTried = false
