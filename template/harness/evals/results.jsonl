@@ -10,3 +10,5 @@
 {"case": "verify-gate", "harness_rev": "bd2293a4353266855fa90d32716eb866c377a4b2", "pass": true, "tokens": 146, "ts": "2026-11-19T02:56:16Z"}
 {"case": "commit-bead", "harness_rev": "efe55425220b11fbab94bf4d893cc9e72beb9f7f", "pass": true, "tokens": 87, "ts": "2026-12-10T02:14:22Z"}
 {"case": "verify-gate", "harness_rev": "efe55425220b11fbab94bf4d893cc9e72beb9f7f", "pass": true, "tokens": 123, "ts": "2026-12-10T02:14:22Z"}
+{"case": "commit-bead", "harness_rev": "08e8fc8e6a9b188bbe109119a75c8172d35916c3", "pass": true, "tokens": 118, "ts": "2026-12-18T18:08:14Z"}
+{"case": "verify-gate", "harness_rev": "08e8fc8e6a9b188bbe109119a75c8172d35916c3", "pass": true, "tokens": 71, "ts": "2026-12-18T18:08:14Z"}

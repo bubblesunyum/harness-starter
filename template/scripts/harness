@@ -616,23 +616,30 @@ cmd_session() {
     fi
   fi
   # Fresh clone's first session: Claude Code only discovers skills present at
-  # launch, so name each shared SKILL.md to read directly this time — it
-  # loads natively from the next.
+  # launch, so name the skills folder(s) to read from directly this time — it
+  # loads natively from the next. One folder line, not one per skill: the
+  # folder is the durable pointer, and per-file paths rot as skills are added.
+  # A run that linked skills but finds neither folder is a damaged checkout:
+  # say so loudly instead of printing a header that points nowhere.
   append_tmp=""
   if [ "$skill_linked_new" -eq 1 ]; then
     append_tmp="$(mktemp)" || fail "cannot make a temp file" "check /tmp"
-    {
-      printf 'note: this run linked shared skills — Claude Code only discovers skills present at launch, so read SKILL.md directly this session; it loads natively from the next:\n'
-      for d in "$ROOT/.claude/skills" "$ROOT/.agents/skills"; do
-        if [ -d "$d" ]; then
-          for f in "$d"/*/SKILL.md; do
-            if [ -e "$f" ] || [ -L "$f" ]; then
-              printf '  %s\n' "$f"
-            fi
-          done
-        fi
-      done
-    } >"$append_tmp"
+    skills_line="  read the SKILL.md files under"
+    skills_seen=0
+    for d in "$ROOT/.claude/skills" "$ROOT/.agents/skills"; do
+      if [ -d "$d" ]; then
+        skills_line="$skills_line $d"
+        skills_seen=1
+      fi
+    done
+    if [ "$skills_seen" -eq 1 ]; then
+      {
+        printf 'note: this run linked shared skills — Claude Code only discovers skills present at launch, so read SKILL.md directly this session; it loads natively from the next:\n'
+        printf '%s\n' "$skills_line"
+      } >"$append_tmp"
+    else
+      printf '✗ harness: %s has no .claude/skills or .agents/skills folder — the checkout is damaged; re-fetch it or point HARNESS_HOME at a harness-starter clone\n' "$ROOT" >"$append_tmp"
+    fi
   fi
   # A project copy shadows the shared one, the same way dispatch resolves.
   if [ -f "$PROJECT/scripts/brief.sh" ]; then

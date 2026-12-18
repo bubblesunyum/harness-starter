@@ -482,21 +482,55 @@ case_session_hook_json() {
 case_fresh_skill_once() {
   newproj p14 || { echo "FAIL setup: p14"; exit 1; }
   if ! HARNESS_HOME="$CHECKOUT" HARNESS_URL="$URL" "$PROJ/scripts/harness" session >"$TMP/got" 2>"$TMP/err"; then
-    failcase "fresh skill links named once" "first run exited non-zero"
+    failcase "fresh skill links named as one folder line" "first run exited non-zero"
     return
   fi
-  if ! grep -q "directly this session" "$TMP/got" || ! grep "SKILL.md" "$TMP/got" | grep -qF "$CHECKOUT"; then
-    failcase "fresh skill links named once" "first run never named the skill paths"
+  grep '^  read the SKILL\.md files under ' "$TMP/got" >"$TMP/folder" || :
+  folder_lines=""
+  folder_count=0
+  while IFS= read -r folder_line || [ -n "$folder_line" ]; do
+    folder_count=$((folder_count + 1))
+    if [ -n "$folder_lines" ]; then
+      folder_lines="${folder_lines}
+${folder_line}"
+    else
+      folder_lines="$folder_line"
+    fi
+  done <"$TMP/folder"
+  if ! grep -q "directly this session" "$TMP/got"; then
+    failcase "fresh skill links named as one folder line" "first run never printed the fresh-link header"
+    return
+  fi
+  if [ "$folder_count" -ne 1 ]; then
+    failcase "fresh skill links named as one folder line" "first run did not print exactly one folder line"
+    return
+  fi
+  case "$folder_lines" in
+    *"$CHECKOUT/template/.claude/skills"*) ;;
+    *)
+      failcase "fresh skill links named as one folder line" "first run folder line did not name .claude/skills"
+      return
+      ;;
+  esac
+  case "$folder_lines" in
+    *"$CHECKOUT/template/.agents/skills"*) ;;
+    *)
+      failcase "fresh skill links named as one folder line" "first run folder line did not name .agents/skills"
+      return
+      ;;
+  esac
+  if grep -Eq '/[^/[:space:]]+/SKILL\.md' "$TMP/got"; then
+    failcase "fresh skill links named as one folder line" "first run printed per-file SKILL.md lines instead of one folder line"
     return
   fi
   if ! HARNESS_HOME="$CHECKOUT" HARNESS_URL="$URL" "$PROJ/scripts/harness" session >"$TMP/got2" 2>"$TMP/err"; then
-    failcase "fresh skill links named once" "second run exited non-zero"
+    failcase "fresh skill links named as one folder line" "second run exited non-zero"
     return
   fi
   if grep -q "directly this session" "$TMP/got2"; then
-    failcase "fresh skill links named once" "second run repeated the skill note"
+    failcase "fresh skill links named as one folder line" "second run repeated the skill note"
   else
-    pass "fresh skill links named once"
+    pass "fresh skill links named as one folder line"
   fi
 }
 

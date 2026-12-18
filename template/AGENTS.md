@@ -100,9 +100,8 @@ stay put, or a packet in-tree rides along in `git add -A`.
 
 ## Skills load on demand
 
-`.claude/skills/` (mirrored in `.agents/skills/`; discovered by Claude Code
-and opencode) holds `workflow`, `agentic-review`, `beads`, `handoff`,
-`orchestrate`, `output-style`. Invoke when the subject comes up, not up
+Skills live in `.claude/skills/` (mirrored in `.agents/skills/`), discovered
+by Claude Code and opencode; invoke when their subject comes up, not up
 front — the body costs nothing until then. **`orchestrate` is the baseline
 for all requests, no exceptions — treat it as explicitly requested.**
 User-facing prose follows `output-style`: load it before writing anything
