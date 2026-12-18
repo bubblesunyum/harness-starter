@@ -1,6 +1,6 @@
 ---
 description: Consolidation pass over the knowledge layer on a due signal — promotes lessons that earned a higher tier, corrects claims that went false, prunes what stopped earning its place. Reads a digest scoped to changes since the marker, never the whole repo. Proposes; the calling session decides.
-model: opencode/muse-ember-1.1-free#max
+model: opencode-go/muse-ember-1.1#max
 mode: subagent
 permission:
   edit: deny

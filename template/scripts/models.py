@@ -63,7 +63,7 @@ ROSTER = ROOT / "harness/models.json"
 
 # The policy. The only definition of the model and variant in the harness —
 # change it here or nowhere, and the gate re-checks every file against it.
-OPENCODE_MODEL = "opencode/muse-ember-1.1-free"
+OPENCODE_MODEL = "opencode-go/muse-ember-1.1"
 OPENCODE_VARIANT = "max"
 # opencode 2 takes the variant on -m as provider/model#variant.
 OPENCODE_MODEL_ARG = f"{OPENCODE_MODEL}#{OPENCODE_VARIANT}"

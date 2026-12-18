@@ -1,15 +1,15 @@
 {
   "$schema": "https://opencode.ai/config.json",
-  "model": "opencode/muse-ember-1.1-free#max",
-  "small_model": "opencode/muse-ember-1.1-free",
+  "model": "opencode-go/muse-ember-1.1#max",
+  "small_model": "opencode-go/muse-ember-1.1",
   "agent": {
-    "build": { "model": "opencode/muse-ember-1.1-free", "variant": "max" },
-    "plan": { "model": "opencode/muse-ember-1.1-free", "variant": "max" },
-    "general": { "model": "opencode/muse-ember-1.1-free", "variant": "max" },
-    "explore": { "model": "opencode/muse-ember-1.1-free", "variant": "max" },
-    "title": { "model": "opencode/muse-ember-1.1-free", "variant": "max" },
-    "summary": { "model": "opencode/muse-ember-1.1-free", "variant": "max" },
-    "compaction": { "model": "opencode/muse-ember-1.1-free", "variant": "max" }
+    "build": { "model": "opencode-go/muse-ember-1.1", "variant": "max" },
+    "plan": { "model": "opencode-go/muse-ember-1.1", "variant": "max" },
+    "general": { "model": "opencode-go/muse-ember-1.1", "variant": "max" },
+    "explore": { "model": "opencode-go/muse-ember-1.1", "variant": "max" },
+    "title": { "model": "opencode-go/muse-ember-1.1", "variant": "max" },
+    "summary": { "model": "opencode-go/muse-ember-1.1", "variant": "max" },
+    "compaction": { "model": "opencode-go/muse-ember-1.1", "variant": "max" }
   },
   "instructions": [".harness-contract.md", "AGENTS.md", "CLAUDE.md"],
   "permission": {

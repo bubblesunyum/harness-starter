@@ -1,6 +1,6 @@
 ---
 description: Hunts for real defects in a project diff — logic errors, concurrency bugs, lifecycle and state mistakes, and the platform traps this project keeps hitting. Reads a review packet and reports only findings with a concrete failure scenario.
-model: opencode/muse-ember-1.1-free#max
+model: opencode-go/muse-ember-1.1#max
 mode: subagent
 permission:
   edit: deny
