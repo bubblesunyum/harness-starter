@@ -1,32 +1,32 @@
 {
   "implement": {
     "context": 1048576,
-    "model": "opencode-go/muse-ember-1.1",
-    "variant": "xhigh"
+    "model": "opencode/muse-ember-1.1-free",
+    "variant": "max"
   },
   "librarian": {
     "context": 1048576,
-    "model": "opencode-go/muse-ember-1.1",
-    "variant": "xhigh"
+    "model": "opencode/muse-ember-1.1-free",
+    "variant": "max"
   },
   "reviewer-correctness": {
     "context": 1048576,
-    "model": "opencode-go/muse-ember-1.1",
-    "variant": "xhigh"
+    "model": "opencode/muse-ember-1.1-free",
+    "variant": "max"
   },
   "reviewer-design": {
     "context": 1048576,
-    "model": "opencode-go/muse-ember-1.1",
-    "variant": "xhigh"
+    "model": "opencode/muse-ember-1.1-free",
+    "variant": "max"
   },
   "reviewer-taste": {
     "context": 1048576,
-    "model": "opencode-go/muse-ember-1.1",
-    "variant": "xhigh"
+    "model": "opencode/muse-ember-1.1-free",
+    "variant": "max"
   },
   "summarize": {
     "context": 1048576,
-    "model": "opencode-go/muse-ember-1.1",
-    "variant": "xhigh"
+    "model": "opencode/muse-ember-1.1-free",
+    "variant": "max"
   }
 }
