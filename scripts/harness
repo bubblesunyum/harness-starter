@@ -150,7 +150,7 @@ resolve() {
 
 usage() {
   cat <<'EOF'
-usage: h [-h|--help] <command> [args]
+usage: scripts/harness [-h|--help] <command> [args]
   root        print the resolved harness root
   doctor      show project, root, source, revision, and shadows
   refresh     pull the fetched .harness/ copy
@@ -560,7 +560,7 @@ cmd_session() {
     shift
   fi
   if [ $# -gt 0 ]; then
-    fail "no such session option '$1'" "use: h session [--hook]" 2
+    fail "no such session option '$1'" "use: scripts/harness session [--hook]" 2
   fi
   exit_if_agent_run "$hook_mode"
   # Soft resolve: resolve() exits the subshell on failure, the parent stays
@@ -675,7 +675,7 @@ cmd_session() {
 
 cmd_hook() {
   if [ $# -lt 1 ]; then
-    fail "usage: h hook <name> [args]" "use: h hook commit-msg <msg-file>" 2
+    fail "usage: scripts/harness hook <name> [args]" "use: scripts/harness hook commit-msg <msg-file>" 2
   fi
   name="$1"
   shift

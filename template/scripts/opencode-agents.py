@@ -18,10 +18,11 @@ that holds every file to the pin.
 
 In the starter the shared side is generated too: template/.claude/agents/
 → template/.opencode/agent/, so a project running by reference can link its
-.opencode/agent/ entries at `h link` time instead of generating them. A link
-that resolves passes check as-is; a dangling one fails it — the shared agent
-it pointed at is gone, and `scripts/harness link` prunes it. Entries are never
-written through — writing through a link would edit the shared checkout.
+.opencode/agent/ entries at `scripts/harness link` time instead of generating
+them. A link that resolves passes check as-is; a dangling one fails it — the
+shared agent it pointed at is gone, and `scripts/harness link` prunes it.
+Entries are never written through — writing through a link would edit the
+shared checkout.
 
 **Not a symlink, and that is the whole point.** opencode reads a symlinked
 .claude/agents/ file happily and then mis-parses every field in it: Claude's

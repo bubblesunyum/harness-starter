@@ -13,7 +13,7 @@
     "scripts/context.py": "b13ab9080a00e38a",
     "scripts/eval.sh": "67a09dee473e78df",
     "scripts/lib/journal.sh": "019583ba51598cf2",
-    "scripts/opencode-agents.py": "b857d6ca8e163421",
+    "scripts/opencode-agents.py": "68af276a2178630f",
     "scripts/reflect.sh": "8189da96fb886d90",
     "scripts/review.sh": "292618fa5324f976",
     "scripts/verify.sh": "950abcd5dd1c382c"

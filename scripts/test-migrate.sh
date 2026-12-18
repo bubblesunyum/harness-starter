@@ -460,6 +460,272 @@ else
   pass "apply keeps and names a customised scripts/h"
 fi
 
+# --- a pre-rename reference install: the old hook stubs call scripts/h and
+# the finder is the retired shim. The stubs take the current reference stub
+# (the safety search skips them: this run rewrites them) and the shim goes.
+OLDSTUBFIX="$TMP/oldstubfix"
+mkdir -p "$OLDSTUBFIX/scripts/hooks" || { echo "FAIL setup: cannot make the old-stub fixture"; exit 1; }
+git init -q "$OLDSTUBFIX" || { echo "FAIL setup: cannot init the old-stub fixture"; exit 1; }
+cp "$REPO/template/scripts/harness" "$OLDSTUBFIX/scripts/harness" || { echo "FAIL setup: cannot copy the finder into the old-stub fixture"; exit 1; }
+chmod +x "$OLDSTUBFIX/scripts/harness" || { echo "FAIL setup: cannot chmod the old-stub-fixture finder"; exit 1; }
+cat > "$OLDSTUBFIX/scripts/h" <<'EOF' || { echo "FAIL setup: cannot write the old-stub fixture shim"; exit 1; }
+#!/bin/bash
+exec "$(dirname "$0")/harness" "$@"
+EOF
+chmod +x "$OLDSTUBFIX/scripts/h" || { echo "FAIL setup: cannot chmod the old-stub fixture shim"; exit 1; }
+cat > "$OLDSTUBFIX/scripts/hooks/commit-msg" <<'EOF' || { echo "FAIL setup: cannot write the old commit-msg stub"; exit 1; }
+#!/bin/bash
+# Reference-install commit hook: the real check lives in the shared harness,
+# reached through this project's scripts/h finder.
+set -uo pipefail
+
+exec "$(git rev-parse --show-toplevel)/scripts/h" hook commit-msg "$@"
+EOF
+cat > "$OLDSTUBFIX/scripts/hooks/pre-commit" <<'EOF' || { echo "FAIL setup: cannot write the old pre-commit stub"; exit 1; }
+#!/bin/bash
+# Reference-install pre-commit hook: the real refresh lives in the shared harness,
+# reached through this project's scripts/h finder.
+set -uo pipefail
+
+exec "$(git rev-parse --show-toplevel)/scripts/h" hook pre-commit "$@"
+EOF
+chmod +x "$OLDSTUBFIX/scripts/hooks/commit-msg" "$OLDSTUBFIX/scripts/hooks/pre-commit" || { echo "FAIL setup: cannot chmod the old hook stubs"; exit 1; }
+(cd "$OLDSTUBFIX" && git add -A >/dev/null 2>&1 && git -c commit.gpgsign=false commit --no-verify -qm "old stub fixture $BID" >/dev/null 2>&1) ||
+  { echo "FAIL setup: cannot commit the old-stub fixture"; exit 1; }
+if ! "$REPO/bin/harness" migrate "$OLDSTUBFIX" >"$TMP/oldstub-dry.log" 2>&1; then
+  failcase "dry run stubs the old reference hooks" "non-zero exit on a clean tree"
+elif grep -q "stub.*scripts/hooks/commit-msg .*old reference stub calling scripts/h" "$TMP/oldstub-dry.log" 2>/dev/null &&
+     grep -q "stub.*scripts/hooks/pre-commit .*old reference stub calling scripts/h" "$TMP/oldstub-dry.log" 2>/dev/null; then
+  pass "dry run stubs the old reference hooks"
+else
+  failcase "dry run stubs the old reference hooks" "no old-stub stub fate for a hook"
+fi
+if ! "$REPO/bin/harness" migrate --apply "$OLDSTUBFIX" >"$TMP/oldstub-apply.log" 2>&1; then
+  failcase "apply rewrites the old reference hooks and removes scripts/h" "non-zero exit: $(head -1 "$TMP/oldstub-apply.log" 2>/dev/null)"
+elif cmp -s "$REPO/template/stubs/scripts/hooks/commit-msg" "$OLDSTUBFIX/scripts/hooks/commit-msg" &&
+     cmp -s "$REPO/template/stubs/scripts/hooks/pre-commit" "$OLDSTUBFIX/scripts/hooks/pre-commit" &&
+     [ -x "$OLDSTUBFIX/scripts/hooks/commit-msg" ] && [ -x "$OLDSTUBFIX/scripts/hooks/pre-commit" ] &&
+     [ ! -e "$OLDSTUBFIX/scripts/h" ] && [ ! -L "$OLDSTUBFIX/scripts/h" ] &&
+     ! grep -q 'scripts/h"' "$OLDSTUBFIX/scripts/hooks/commit-msg" "$OLDSTUBFIX/scripts/hooks/pre-commit" 2>/dev/null; then
+  pass "apply rewrites the old reference hooks and removes scripts/h"
+else
+  failcase "apply rewrites the old reference hooks and removes scripts/h" "hook not the current stub, still calling scripts/h, or scripts/h survived"
+fi
+
+# --- a kept custom script still invokes scripts/h: the shim stays and is
+# named with the referencing file, and a second --apply changes nothing. ---
+KEEPFIX="$TMP/keepfix"
+mkdir -p "$KEEPFIX/scripts" || { echo "FAIL setup: cannot make the keep fixture"; exit 1; }
+git init -q "$KEEPFIX" || { echo "FAIL setup: cannot init the keep fixture"; exit 1; }
+cp "$REPO/template/scripts/harness" "$KEEPFIX/scripts/harness" || { echo "FAIL setup: cannot copy the finder into the keep fixture"; exit 1; }
+chmod +x "$KEEPFIX/scripts/harness" || { echo "FAIL setup: cannot chmod the keep-fixture finder"; exit 1; }
+cat > "$KEEPFIX/scripts/h" <<'EOF' || { echo "FAIL setup: cannot write the keep fixture shim"; exit 1; }
+#!/bin/bash
+exec "$(dirname "$0")/harness" "$@"
+EOF
+chmod +x "$KEEPFIX/scripts/h" || { echo "FAIL setup: cannot chmod the keep fixture shim"; exit 1; }
+cat > "$KEEPFIX/scripts/project-check.sh" <<'EOF' || { echo "FAIL setup: cannot write the keep fixture caller"; exit 1; }
+#!/bin/bash
+# the project's own check, still calling the retired finder
+exec "$(git rev-parse --show-toplevel)/scripts/h" verify "$@"
+EOF
+chmod +x "$KEEPFIX/scripts/project-check.sh" || { echo "FAIL setup: cannot chmod the keep fixture caller"; exit 1; }
+cp "$KEEPFIX/scripts/h" "$TMP/keep-h.before" || { echo "FAIL setup: cannot save the keep fixture shim"; exit 1; }
+(cd "$KEEPFIX" && git add -A >/dev/null 2>&1 && git -c commit.gpgsign=false commit --no-verify -qm "keep fixture $BID" >/dev/null 2>&1) ||
+  { echo "FAIL setup: cannot commit the keep fixture"; exit 1; }
+if ! "$REPO/bin/harness" migrate "$KEEPFIX" >"$TMP/keep-dry.log" 2>&1; then
+  failcase "dry run keeps scripts/h while a kept file invokes it" "non-zero exit on a clean tree"
+elif grep -q "hold.*scripts/h .*scripts/project-check.sh.*repoint.*scripts/harness" "$TMP/keep-dry.log" 2>/dev/null; then
+  pass "dry run keeps scripts/h while a kept file invokes it"
+else
+  failcase "dry run keeps scripts/h while a kept file invokes it" "scripts/h not named with the referencing file"
+fi
+if ! "$REPO/bin/harness" migrate --apply "$KEEPFIX" >"$TMP/keep-apply.log" 2>&1; then
+  failcase "apply keeps scripts/h while a kept file invokes it" "non-zero exit: $(head -1 "$TMP/keep-apply.log" 2>/dev/null)"
+elif ! cmp -s "$TMP/keep-h.before" "$KEEPFIX/scripts/h" 2>/dev/null; then
+  failcase "apply keeps scripts/h while a kept file invokes it" "scripts/h was removed or changed"
+elif ! grep -q "hold.*scripts/h .*scripts/project-check.sh.*repoint.*scripts/harness" "$TMP/keep-apply.log" 2>/dev/null; then
+  failcase "apply keeps scripts/h while a kept file invokes it" "apply log never named scripts/h with the referencing file"
+else
+  pass "apply keeps scripts/h while a kept file invokes it"
+fi
+if ! (cd "$KEEPFIX" && git add -A >/dev/null 2>&1 && git -c commit.gpgsign=false commit --no-verify -qm "keep scripts/h $BID" >/dev/null 2>&1); then
+  echo "FAIL setup: cannot commit the keep fixture migration"
+  exit 1
+fi
+if ! "$REPO/bin/harness" migrate --apply "$KEEPFIX" >"$TMP/keep-apply2.log" 2>&1; then
+  failcase "second apply changes nothing while scripts/h is kept" "non-zero exit on a kept tree"
+elif [ -n "$(git -C "$KEEPFIX" status --porcelain)" ]; then
+  failcase "second apply changes nothing while scripts/h is kept" "the tree is dirty after a second apply"
+else
+  pass "second apply changes nothing while scripts/h is kept"
+fi
+
+# --- a kept script invoking scripts/h over a line continuation: the bare
+# path, a blank, a backslash, then the finder command on the next line. ---
+CONTFIX="$TMP/contfix"
+mkdir -p "$CONTFIX/scripts" || { echo "FAIL setup: cannot make the continuation fixture"; exit 1; }
+git init -q "$CONTFIX" || { echo "FAIL setup: cannot init the continuation fixture"; exit 1; }
+cp "$REPO/template/scripts/harness" "$CONTFIX/scripts/harness" || { echo "FAIL setup: cannot copy the finder into the continuation fixture"; exit 1; }
+chmod +x "$CONTFIX/scripts/harness" || { echo "FAIL setup: cannot chmod the continuation-fixture finder"; exit 1; }
+cat > "$CONTFIX/scripts/h" <<'EOF' || { echo "FAIL setup: cannot write the continuation fixture shim"; exit 1; }
+#!/bin/bash
+exec "$(dirname "$0")/harness" "$@"
+EOF
+chmod +x "$CONTFIX/scripts/h" || { echo "FAIL setup: cannot chmod the continuation fixture shim"; exit 1; }
+cat > "$CONTFIX/scripts/continued-check.sh" <<'EOF' || { echo "FAIL setup: cannot write the continuation fixture caller"; exit 1; }
+#!/bin/bash
+# the project's own check, calling the retired finder over a continuation
+scripts/h \
+  verify "$@"
+EOF
+chmod +x "$CONTFIX/scripts/continued-check.sh" || { echo "FAIL setup: cannot chmod the continuation fixture caller"; exit 1; }
+cp "$CONTFIX/scripts/h" "$TMP/cont-h.before" || { echo "FAIL setup: cannot save the continuation fixture shim"; exit 1; }
+(cd "$CONTFIX" && git add -A >/dev/null 2>&1 && git -c commit.gpgsign=false commit --no-verify -qm "continuation fixture $BID" >/dev/null 2>&1) ||
+  { echo "FAIL setup: cannot commit the continuation fixture"; exit 1; }
+if ! "$REPO/bin/harness" migrate "$CONTFIX" >"$TMP/cont-dry.log" 2>&1; then
+  failcase "dry run holds scripts/h for a continued invocation" "non-zero exit on a clean tree"
+elif grep -q "hold.*scripts/h .*scripts/continued-check.sh.*repoint.*scripts/harness" "$TMP/cont-dry.log" 2>/dev/null; then
+  pass "dry run holds scripts/h for a continued invocation"
+else
+  failcase "dry run holds scripts/h for a continued invocation" "scripts/h not held with the referencing file"
+fi
+if ! "$REPO/bin/harness" migrate --apply "$CONTFIX" >"$TMP/cont-apply.log" 2>&1; then
+  failcase "apply holds scripts/h for a continued invocation" "non-zero exit: $(head -1 "$TMP/cont-apply.log" 2>/dev/null)"
+elif ! cmp -s "$TMP/cont-h.before" "$CONTFIX/scripts/h" 2>/dev/null; then
+  failcase "apply holds scripts/h for a continued invocation" "scripts/h was removed or changed"
+elif ! grep -q "hold.*scripts/h .*scripts/continued-check.sh.*repoint.*scripts/harness" "$TMP/cont-apply.log" 2>/dev/null; then
+  failcase "apply holds scripts/h for a continued invocation" "apply log never held scripts/h with the referencing file"
+else
+  pass "apply holds scripts/h for a continued invocation"
+fi
+
+# --- the only invoker is a kept (customised) .claude/settings.json whose
+# SessionStart hook still calls scripts/h: the shim is held for it. ---
+CLAUDEFIX="$TMP/claudefix"
+mkdir -p "$CLAUDEFIX/scripts" "$CLAUDEFIX/.claude" || { echo "FAIL setup: cannot make the settings fixture"; exit 1; }
+git init -q "$CLAUDEFIX" || { echo "FAIL setup: cannot init the settings fixture"; exit 1; }
+cp "$REPO/template/scripts/harness" "$CLAUDEFIX/scripts/harness" || { echo "FAIL setup: cannot copy the finder into the settings fixture"; exit 1; }
+chmod +x "$CLAUDEFIX/scripts/harness" || { echo "FAIL setup: cannot chmod the settings-fixture finder"; exit 1; }
+cat > "$CLAUDEFIX/scripts/h" <<'EOF' || { echo "FAIL setup: cannot write the settings fixture shim"; exit 1; }
+#!/bin/bash
+exec "$(dirname "$0")/harness" "$@"
+EOF
+chmod +x "$CLAUDEFIX/scripts/h" || { echo "FAIL setup: cannot chmod the settings fixture shim"; exit 1; }
+cat > "$CLAUDEFIX/.claude/settings.json" <<'EOF' || { echo "FAIL setup: cannot write the settings fixture"; exit 1; }
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cd \"$CLAUDE_PROJECT_DIR\" && scripts/h session --hook"
+          }
+        ]
+      }
+    ]
+  },
+  "probeCustomised": true
+}
+EOF
+cp "$CLAUDEFIX/scripts/h" "$TMP/claude-h.before" || { echo "FAIL setup: cannot save the settings fixture shim"; exit 1; }
+(cd "$CLAUDEFIX" && git add -A >/dev/null 2>&1 && git -c commit.gpgsign=false commit --no-verify -qm "settings fixture $BID" >/dev/null 2>&1) ||
+  { echo "FAIL setup: cannot commit the settings fixture"; exit 1; }
+if ! "$REPO/bin/harness" migrate "$CLAUDEFIX" >"$TMP/claude-dry.log" 2>&1; then
+  failcase "dry run holds scripts/h for a kept SessionStart hook" "non-zero exit on a clean tree"
+elif grep -q "hold.*scripts/h .*\.claude/settings\.json .*repoint.*scripts/harness" "$TMP/claude-dry.log" 2>/dev/null; then
+  pass "dry run holds scripts/h for a kept SessionStart hook"
+else
+  failcase "dry run holds scripts/h for a kept SessionStart hook" "scripts/h not held with the referencing file"
+fi
+if ! "$REPO/bin/harness" migrate --apply "$CLAUDEFIX" >"$TMP/claude-apply.log" 2>&1; then
+  failcase "apply holds scripts/h for a kept SessionStart hook" "non-zero exit: $(head -1 "$TMP/claude-apply.log" 2>/dev/null)"
+elif ! cmp -s "$TMP/claude-h.before" "$CLAUDEFIX/scripts/h" 2>/dev/null; then
+  failcase "apply holds scripts/h for a kept SessionStart hook" "scripts/h was removed or changed"
+elif ! grep -q "hold.*scripts/h .*\.claude/settings\.json .*repoint.*scripts/harness" "$TMP/claude-apply.log" 2>/dev/null; then
+  failcase "apply holds scripts/h for a kept SessionStart hook" "apply log never held scripts/h with the referencing file"
+else
+  pass "apply holds scripts/h for a kept SessionStart hook"
+fi
+
+# --- the only invoker is a kept (customised) .codex/hooks.json whose
+# SessionStart hook still calls scripts/h: the shim is held for it. ---
+CODEXFIX="$TMP/codexfix"
+mkdir -p "$CODEXFIX/scripts" "$CODEXFIX/.codex" || { echo "FAIL setup: cannot make the codex fixture"; exit 1; }
+git init -q "$CODEXFIX" || { echo "FAIL setup: cannot init the codex fixture"; exit 1; }
+cp "$REPO/template/scripts/harness" "$CODEXFIX/scripts/harness" || { echo "FAIL setup: cannot copy the finder into the codex fixture"; exit 1; }
+chmod +x "$CODEXFIX/scripts/harness" || { echo "FAIL setup: cannot chmod the codex-fixture finder"; exit 1; }
+cat > "$CODEXFIX/scripts/h" <<'EOF' || { echo "FAIL setup: cannot write the codex fixture shim"; exit 1; }
+#!/bin/bash
+exec "$(dirname "$0")/harness" "$@"
+EOF
+chmod +x "$CODEXFIX/scripts/h" || { echo "FAIL setup: cannot chmod the codex fixture shim"; exit 1; }
+cat > "$CODEXFIX/.codex/hooks.json" <<'EOF' || { echo "FAIL setup: cannot write the codex fixture"; exit 1; }
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$(git rev-parse --show-toplevel)/scripts/h\" session --hook"
+          }
+        ]
+      }
+    ]
+  },
+  "probeCustomised": true
+}
+EOF
+cp "$CODEXFIX/scripts/h" "$TMP/codex-h.before" || { echo "FAIL setup: cannot save the codex fixture shim"; exit 1; }
+(cd "$CODEXFIX" && git add -A >/dev/null 2>&1 && git -c commit.gpgsign=false commit --no-verify -qm "codex fixture $BID" >/dev/null 2>&1) ||
+  { echo "FAIL setup: cannot commit the codex fixture"; exit 1; }
+if ! "$REPO/bin/harness" migrate "$CODEXFIX" >"$TMP/codex-dry.log" 2>&1; then
+  failcase "dry run holds scripts/h for a kept Codex SessionStart hook" "non-zero exit on a clean tree"
+elif grep -q "hold.*scripts/h .*\.codex/hooks\.json .*repoint.*scripts/harness" "$TMP/codex-dry.log" 2>/dev/null; then
+  pass "dry run holds scripts/h for a kept Codex SessionStart hook"
+else
+  failcase "dry run holds scripts/h for a kept Codex SessionStart hook" "scripts/h not held with the referencing file"
+fi
+if ! "$REPO/bin/harness" migrate --apply "$CODEXFIX" >"$TMP/codex-apply.log" 2>&1; then
+  failcase "apply holds scripts/h for a kept Codex SessionStart hook" "non-zero exit: $(head -1 "$TMP/codex-apply.log" 2>/dev/null)"
+elif ! cmp -s "$TMP/codex-h.before" "$CODEXFIX/scripts/h" 2>/dev/null; then
+  failcase "apply holds scripts/h for a kept Codex SessionStart hook" "scripts/h was removed or changed"
+elif ! grep -q "hold.*scripts/h .*\.codex/hooks\.json .*repoint.*scripts/harness" "$TMP/codex-apply.log" 2>/dev/null; then
+  failcase "apply holds scripts/h for a kept Codex SessionStart hook" "apply log never held scripts/h with the referencing file"
+else
+  pass "apply holds scripts/h for a kept Codex SessionStart hook"
+fi
+
+# --- the byte-exact old-stub constants are the historic blobs (the fallback
+# in migrate_is_old_reference_stub, for a checkout with no history to find
+# them in), and the invoker search's command list is the finder's list ---
+sed -n '/^MIGRATE_OLD_COMMIT_MSG_STUB=/,/hook commit-msg/p;/^MIGRATE_OLD_PRE_COMMIT_STUB=/,/hook pre-commit/p' \
+  "$REPO/commands/migrate.sh" > "$TMP/stub-constants.sh" || { echo "FAIL setup: cannot extract the stub constants"; exit 1; }
+. "$TMP/stub-constants.sh"
+printf '%s\n' "$MIGRATE_OLD_COMMIT_MSG_STUB" > "$TMP/constant-commit-msg"
+printf '%s\n' "$MIGRATE_OLD_PRE_COMMIT_STUB" > "$TMP/constant-pre-commit"
+if git -C "$REPO" show "a32535e^:template/stubs/scripts/hooks/commit-msg" >"$TMP/historic-commit-msg" 2>/dev/null &&
+   git -C "$REPO" show "a32535e^:template/stubs/scripts/hooks/pre-commit" >"$TMP/historic-pre-commit" 2>/dev/null &&
+   cmp -s "$TMP/historic-commit-msg" "$TMP/constant-commit-msg" &&
+   cmp -s "$TMP/historic-pre-commit" "$TMP/constant-pre-commit"; then
+  pass "old stub constants equal the historic blobs"
+else
+  failcase "old stub constants equal the historic blobs" "a constant differs from its a32535e^ stub (or history is missing — shallow clone?)"
+fi
+finder_cmds="$(grep -m1 'no such command.*use one of:' "$REPO/template/scripts/harness" | sed -n 's/.*use one of: //;s/".*//p')"
+migrate_cmds="$(sed -n 's/^MIGRATE_SCRIPTS_H_COMMANDS="\(.*\)"/\1/p' "$REPO/commands/migrate.sh")"
+if [ -n "$finder_cmds" ] && [ -n "$migrate_cmds" ] &&
+   [ "$(printf '%s' "$finder_cmds" | tr ' ' '\n' | sort)" = "$(printf '%s' "$migrate_cmds" | tr ' ' '\n' | sort)" ] &&
+   grep -qF '(-h|--help|' "$REPO/commands/migrate.sh" 2>/dev/null; then
+  pass "invoker command list matches the finder's"
+else
+  failcase "invoker command list matches the finder's" "MIGRATE_SCRIPTS_H_COMMANDS differs from the finder's use-one-of list: finder=[$finder_cmds] migrate=[$migrate_cmds]"
+fi
+
 # --- the shared checkout is untouched ---
 if [ "$(shared_hash)" = "$SHARED_BEFORE" ]; then
   pass "template untouched"

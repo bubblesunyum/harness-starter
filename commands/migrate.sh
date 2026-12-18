@@ -19,6 +19,8 @@
 #           change to a shared script stays as a same-path shadow; reviewer
 #           answers belong in harness/reviewers/<role>.md; anything else moves
 #           into AGENTS.local.md or upstream to the starter
+#   hold    kept because a kept file still invokes scripts/h — repoint that
+#           file to scripts/harness and re-run; never removed out from under it
 #
 # Dry run by default: every file with its fate, nothing written. --apply
 # writes, then runs `scripts/harness link` (after any bd command — this runs none,
@@ -170,7 +172,7 @@ migrate_through_link() {
 }
 
 migrate_plan_add() {
-  if [ "$1" != keep ] && [ "$1" != name ] && migrate_through_link "$2"; then
+  if [ "$1" != keep ] && [ "$1" != name ] && [ "$1" != hold ] && migrate_through_link "$2"; then
     printf '%s|%s|%s\n' keep "$2" "reached through a link into the shared harness — not the project's" >> "$plan"
     return 0
   fi
@@ -221,6 +223,45 @@ migrate_classify_reviewer() {
   fi
 }
 
+# The reference hook stubs shipped before the finder rename: they call
+# scripts/h, which migrate removes — keeping one as "customised" would strand
+# every later commit on a missing finder. Constants because template/ no
+# longer carries them; the stubs/<rel> history lookup in
+# migrate_is_old_reference_stub catches any other vintage that shipped there.
+MIGRATE_OLD_COMMIT_MSG_STUB='#!/bin/bash
+# Reference-install commit hook: the real check lives in the shared harness,
+# reached through this project'\''s scripts/h finder.
+set -uo pipefail
+
+exec "$(git rev-parse --show-toplevel)/scripts/h" hook commit-msg "$@"'
+MIGRATE_OLD_PRE_COMMIT_STUB='#!/bin/bash
+# Reference-install pre-commit hook: the real refresh lives in the shared harness,
+# reached through this project'\''s scripts/h finder.
+set -uo pipefail
+
+exec "$(git rev-parse --show-toplevel)/scripts/h" hook pre-commit "$@"'
+
+# Whether $2 is a pre-rename reference stub for $1 (scripts/hooks/commit-msg
+# or pre-commit). History under stubs/<rel> first — the stub lived there, not
+# under template/<rel>, so the usual historic lookup cannot see it — then the
+# byte-exact constants, for a checkout whose history is absent or shallow.
+migrate_is_old_reference_stub() {
+  local rel="$1" file="$2" want="" tmp rc
+  case "$rel" in
+    scripts/hooks/commit-msg) want="$MIGRATE_OLD_COMMIT_MSG_STUB" ;;
+    scripts/hooks/pre-commit) want="$MIGRATE_OLD_PRE_COMMIT_STUB" ;;
+    *) return 1 ;;
+  esac
+  if migrate_historic_sha "$HERE" "stubs/$rel" "$file" "$histcache" >/dev/null; then
+    return 0
+  fi
+  tmp="$(mktemp)" || return 1
+  printf '%s\n' "$want" > "$tmp"
+  cmp -s "$tmp" "$file"; rc=$?
+  rm -f "$tmp"
+  [ "$rc" -eq 0 ]
+}
+
 # One stub path (AGENTS.md, opencode.json, the hook stubs): already the stub
 # stays, a file matching the copy source — today's or any older starter
 # revision's — takes the stub, anything else is a customisation kept and named.
@@ -240,6 +281,8 @@ migrate_classify_stub() {
     fi
     if [ -s "$rendered" ] && harness_same "$rel" "$rendered" "$target/$rel"; then
       migrate_plan_add "stub" "$rel" "matches the shared contract; the reference stub takes its place"
+    elif migrate_is_old_reference_stub "$rel" "$target/$rel"; then
+      migrate_plan_add "stub" "$rel" "an old reference stub calling scripts/h; the current reference stub takes its place"
     elif histsha="$(migrate_historic_sha "$HERE" "$rel" "$target/$rel" "$histcache")"; then
       migrate_say_older stub "$rel" "$histsha"
     else
@@ -256,6 +299,60 @@ migrate_classify_stub() {
 MIGRATE_SCRIPTS_H_SHIM='#!/bin/bash
 exec "$(dirname "$0")/harness" "$@"'
 
+# The commands the finder dispatches, for the invoker search below. Duplicated
+# here rather than parsed out of the finder's "use one of:" error text at
+# runtime: a reworded message would silently empty the list and weaken the
+# search. scripts/test-migrate.sh fails when the two lists differ, so adding
+# a finder command without updating this one is loud, not silent.
+MIGRATE_SCRIPTS_H_COMMANDS="root doctor refresh link session hook brief verify review reflect wrap-up ledger-push ledger-export-check agent context dashboard dashboard-persist models codex-support opencode-agents opencode-pin"
+
+# The first tracked file this run keeps that still invokes scripts/h, on
+# stdout, and nothing when none does. Precision matters both ways: a loose
+# substring would match scripts/harness and scripts/hooks and keep the
+# retired finder forever, while prose that merely mentions it
+# ("scripts/h finder") is no invocation. So a bare path counts only quoted,
+# shell-terminated (an operator or a line continuation may sit after blanks:
+# `scripts/h \`, `scripts/h | …`, `scripts/h > …`), parenthesised, or
+# followed by a finder command or a quoted argument.
+# Ledgers, journals and handoffs are history, not live calls; symlinks are
+# the shared harness's own files, not the project's calls.
+migrate_first_scripts_h_invoker() {
+  local rel removed_or_rewritten re_command re_terminated re_quoted re_paren re_commands
+  re_commands="$(printf '%s' "$MIGRATE_SCRIPTS_H_COMMANDS" | tr ' ' '|')"
+  re_command='(^|[^A-Za-z0-9_-])scripts/h([[:space:]]+(-h|--help|'"$re_commands"')([^A-Za-z0-9_-]|$)|[[:space:]]+["$])'
+  re_terminated='(^|[^A-Za-z0-9_-])scripts/h([[:space:]]*[";`|:&><\\]|$)'
+  re_quoted="(^|[^A-Za-z0-9_-])scripts/h'"
+  re_paren='(^|[^A-Za-z0-9_*/-])(\./)?scripts/h\)'
+  removed_or_rewritten="$(awk -F'|' '$1=="remove"||$1=="stub"||$1=="lift"||$1=="write" {print $2}' "$plan")"
+  git -C "$target" ls-files 2>/dev/null | while IFS= read -r rel; do
+    case "$rel" in
+      scripts/h|harness/handoffs/*|*.jsonl) continue ;;
+    esac
+    if [ -n "$removed_or_rewritten" ] && printf '%s\n' "$removed_or_rewritten" | grep -qxF -- "$rel"; then
+      continue
+    fi
+    [ -f "$target/$rel" ] || continue
+    [ -L "$target/$rel" ] && continue
+    if grep -IqE -e "$re_command" -e "$re_terminated" -e "$re_quoted" -e "$re_paren" "$target/$rel" 2>/dev/null; then
+      printf '%s\n' "$rel"
+      break
+    fi
+  done
+}
+
+# Plan a scripts/h removal — unless a kept file still invokes it, in which
+# case removing it would strand that file on a missing finder: hold it
+# instead, with the invoking file and the repoint named in the plan.
+migrate_plan_shim_remove() {
+  local rel="$1" reason="$2" invoker
+  invoker="$(migrate_first_scripts_h_invoker)" || invoker=""
+  if [ -n "$invoker" ]; then
+    migrate_plan_add "hold" "$rel" "kept because $invoker still invokes scripts/h — repoint $invoker to scripts/harness and re-run migrate"
+  else
+    migrate_plan_add "remove" "$rel" "$reason"
+  fi
+}
+
 # A project's scripts/h, under the shim's retirement. Only content migrate
 # can identify as a known harness version may go:
 #   the shim itself                  remove — scripts/harness is the finder
@@ -263,6 +360,8 @@ exec "$(dirname "$0")/harness" "$@"'
 #   no scripts/harness yet           scripts/harness in its place
 #   anything else                    name and keep — never delete what
 #                                    migrate cannot identify
+# A removal is still gated on no kept file invoking scripts/h: see
+# migrate_plan_shim_remove.
 # Historic blobs are looked up under both finder paths: the rename moved
 # the file, so newer history answers under scripts/harness and older
 # history only under scripts/h.
@@ -270,18 +369,18 @@ migrate_classify_shim() {
   local rel="$1" histsha histpath
   printf '%s\n' "$MIGRATE_SCRIPTS_H_SHIM" > "$rendered"
   if cmp -s "$rendered" "$target/$rel"; then
-    migrate_plan_add "remove" "$rel" "the scripts/h shim is retired; scripts/harness is the finder"
+    migrate_plan_shim_remove "$rel" "the scripts/h shim is retired; scripts/harness is the finder"
     return
   fi
   if [ ! -e "$target/scripts/harness" ]; then
     harness_render "$TEMPLATE/scripts/harness" > "$rendered" 2>/dev/null || : > "$rendered"
     if [ -s "$rendered" ] && harness_same "scripts/harness" "$rendered" "$target/$rel"; then
-      migrate_plan_add "remove" "$rel" "old finder; scripts/harness takes its place"
+      migrate_plan_shim_remove "$rel" "old finder; scripts/harness takes its place"
       return
     fi
     for histpath in scripts/harness scripts/h; do
       if histsha="$(migrate_historic_sha "$HERE" "$histpath" "$target/$rel" "$histcache")"; then
-        migrate_plan_add "remove" "$rel" "old finder from an older starter revision ($histsha); scripts/harness takes its place"
+        migrate_plan_shim_remove "$rel" "old finder from an older starter revision ($histsha); scripts/harness takes its place"
         return
       fi
     done
@@ -289,6 +388,7 @@ migrate_classify_shim() {
   migrate_plan_add "name" "$rel" "customised — kept; scripts/h is retired, check what it does and remove it by hand"
 }
 
+scripts_h_pending=0
 while IFS= read -r rel; do
   [ -n "$rel" ] || continue
   dst="$target/$rel"
@@ -356,9 +456,12 @@ while IFS= read -r rel; do
   fi
   # The retired finder path: a known shim or old finder goes (a missing
   # scripts/harness is written by its own reference-file fate above),
-  # anything unrecognised is named and kept.
+  # anything unrecognised is named and kept. Classified after the loop
+  # instead (see scripts_h_pending below): its removal safety search skips
+  # files this run removes or rewrites, a set only complete once the
+  # generated and own files after this loop have their fates too.
   if [ "$rel" = "scripts/h" ]; then
-    migrate_classify_shim "$rel"; continue
+    scripts_h_pending=1; continue
   fi
   harness_render "$TEMPLATE/$rel" > "$rendered"
   if harness_same "$rel" "$rendered" "$dst"; then
@@ -496,6 +599,13 @@ for entry in "$TEMPLATE"/.claude/skills/*; do
   fi
 done
 
+# scripts/h last, for the reason at its branch in the loop above: by now
+# every other fate is planned, so the removal safety search skips exactly
+# the files this run removes or rewrites.
+if [ "$scripts_h_pending" -eq 1 ]; then
+  migrate_classify_shim "scripts/h"
+fi
+
 migrate_print_plan() {
   while IFS='|' read -r fate rel extra; do
     case "$fate" in
@@ -510,6 +620,7 @@ migrate_print_plan() {
         fi
         ;;
       keep) printf '  keep    %s — %s\n' "$rel" "$extra" ;;
+      hold) printf '  hold    %s — %s\n' "$rel" "$extra" ;;
       name) printf '  name    %s — differs from the shared file; left in place. %s\n' "$rel" "$extra" ;;
       stub) printf '  stub    %s — %s\n' "$rel" "$extra" ;;
       write) printf '  write   %s — missing reference file; installed from the shared harness\n' "$rel" ;;
@@ -528,7 +639,8 @@ if [ "$apply" -eq 0 ]; then
   echo
   migrate_print_plan
   echo
-  echo "migrate: $(migrate_tally remove) to remove, $(migrate_tally lift) to lift, $(migrate_tally stub) to stub, $(migrate_tally write) to install, $(migrate_tally rmdir) emptied dirs to clear, $(migrate_tally keep) to keep, $(migrate_tally name) still needing a hand merge."
+  named_total=$(( $(migrate_tally name) + $(migrate_tally hold) ))
+  echo "migrate: $(migrate_tally remove) to remove, $(migrate_tally lift) to lift, $(migrate_tally stub) to stub, $(migrate_tally write) to install, $(migrate_tally rmdir) emptied dirs to clear, $(migrate_tally keep) to keep, $named_total still needing a hand merge."
   echo "  Dry run — nothing written; re-run with --apply to write."
   exit 0
 fi
@@ -609,6 +721,9 @@ while IFS='|' read -r fate rel extra; do
       ;;
     keep)
       printf '  keep    %s — %s\n' "$rel" "$extra"
+      ;;
+    hold)
+      printf '  hold    %s — %s\n' "$rel" "$extra"
       ;;
     name)
       printf '  name    %s — differs from the shared file; left in place. %s\n' "$rel" "$extra"
@@ -691,7 +806,7 @@ done < "$ignored_list"
 [ "$untracked" -gt 0 ] && echo "  untrack $untracked path(s) now linked or derived — the links stay out of git"
 echo
 
-n_named="$(migrate_tally name)"
+n_named=$(( $(migrate_tally name) + $(migrate_tally hold) ))
 if [ "$(migrate_tally remove)" -eq 0 ] && [ "$(migrate_tally lift)" -eq 0 ] &&
    [ "$(migrate_tally stub)" -eq 0 ] && [ "$(migrate_tally write)" -eq 0 ] && [ "$n_named" -eq 0 ]; then
   echo "migrate: already a reference install — nothing to do."
