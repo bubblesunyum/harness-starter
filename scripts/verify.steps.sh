@@ -30,6 +30,7 @@ probe_step --when "bin/* commands/add.sh commands/lib/* template/scripts/harness
 # finder and contract split read the whole template/ (session output, every
 # file scanned for fill-in blocks), so no path list is narrow enough: always run.
 probe_step "finder resolution" bash scripts/test-finder.sh
+probe_step "harness refresh" bash scripts/test-refresh.sh
 probe_step "contract split" bash scripts/test-contract-split.sh
 probe_step --when "bin/* commands/add.sh commands/lib/* template/scripts/harness template/scripts/h template/stubs/* template/harness/* template/harness/evals/* scripts/harness scripts/verify.steps.sh scripts/review.scope.sh dashboard.toml" "reference install" bash scripts/test-reference-add.sh
 probe_step --when "bin/* commands/migrate.sh commands/add.sh commands/lib/* template/scripts/harness template/scripts/h template/stubs/*" "migrate a copied install" bash scripts/test-migrate.sh
@@ -92,6 +93,33 @@ step "dashboard pull page regression" node scripts/test-dashboard-pull.mjs
 step "one dashboard across projects" python3 scripts/test-dashboard-one-board.py
 step "dashboard polling regression" node scripts/test-dashboard-polling.mjs
 step "dashboard stale regression" python3 scripts/test-dashboard-stale.py
+
+# The SessionStart object is cut to a preview past ~10,000 chars, losing the
+# tail — so the assembled startup text (brief first, then contract, then any
+# skill note) must fit under 9,500 in this checkout, on its own merits: the
+# brief.sh safety valve dropping parts to fit is a failure here, not a pass,
+# because the trim is what keeps us under, not the valve.
+step "startup text fits" bash -c '
+  # Settle links first: a fresh checkout/worktree links skills on the first
+  # session run and appends the fresh-link note, which would false-fail the
+  # dropped-note grep below — so measure the settled second run.
+  scripts/harness session >/dev/null 2>/dev/null || true
+  out="$(scripts/harness session 2>/dev/null)" || { echo "error: harness session failed"; exit 1; }
+  case "$out" in
+    *"startup text was over"*)
+      echo "error: startup text needed the brief.sh safety valve — trim template/AGENTS.md instead of relying on the drop:"
+      printf "%s\n" "$out" | grep "startup text was over" || true
+      exit 1 ;;
+  esac
+  n="$(printf "%s" "$out" | wc -m | tr -d " ")"
+  case "$n" in
+    ""|*[!0-9]*) echo "error: cannot count startup text"; exit 1 ;;
+  esac
+  if [ "$n" -gt 9500 ]; then
+    echo "error: startup text is $n chars, over the 9500 budget (hook preview cuts at ~10000) — trim template/AGENTS.md or the brief"
+    exit 1
+  fi
+  echo "startup text: $n chars (budget 9500)"'
 
 # A throwaway repo for the probe steps below: `fresh_probe || exit 1`, then
 # use $probe. Called bare, never captured — inside $(...) the EXIT trap would
@@ -1856,7 +1884,7 @@ EOF
   python3 - "$probe/harness/models.json" "$pin" <<EOF ||
 import json, sys
 roster = json.load(open(sys.argv[1]))
-pinned = {"model": sys.argv[2], "variant": "xhigh"}
+pinned = {"model": sys.argv[2], "variant": "max"}
 sys.exit(0 if roster and all(entry == pinned for entry in roster.values()) else 1)
 EOF
     { echo "error: ensure wrote something other than the pin"; exit 1; }

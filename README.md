@@ -54,6 +54,13 @@ root — the `template/` tree holding `.harness-root` — in this order:
 3. `~/.harness`, a starter checkout,
 4. a fetched copy it clones into a gitignored `.harness/`.
 
+The fetched copy is refreshed at the start of every orchestration round
+(`scripts/harness refresh` pulls it fast-forward). `$HARNESS_HOME`,
+`~/.harness` and a symlinked `.harness/` are never pulled — they are yours to
+update. A failed refresh never stops the round: it continues on the current
+copy and the failure is reported in the round report. Projects are never
+pinned to a harness version.
+
 Everything else goes through the finder: `scripts/harness verify` runs the shared
 gate for this project, `scripts/harness link` symlinks the shared skills, agents,
 stack guidance and contract in per-entry links. A failure is one line naming

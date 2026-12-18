@@ -16,6 +16,15 @@ a hand-written roster of paid models nothing checked, which spawned ~15
 sessions and exhausted the provider's limit. scripts/harness opencode-pin is the
 gate step that holds every file to this.
 
+That rule is about opencode only. On a machine with no opencode installed,
+agent.py runs roles through the `claude` CLI instead, on the Claude models in
+CLAUDE_TIERS / CLAUDE_DEFAULT below — per-tier implement models, one model for
+reviewers and every other role. Those are Claude ids, never opencode models:
+they are never passed to opencode, and the pin/roster checks above do not
+apply to them. `agent_backend()` picks the backend (an override, else an
+installed opencode, else an installed claude, else a loud failure); tiers
+change nothing on the opencode backend, where the pin still rules.
+
 harness/models.json is tracked and committed: the pinned baseline every
 fresh clone starts with, so no setup step has to write it. It no longer
 chooses anything: it records the pin per role, plus an optional "context"
@@ -72,9 +81,28 @@ ROLES = (
     "summarize",
 )
 
+# The claude backend's tiers (see the module docstring): implement-only, so a
+# brief can ask for rote work on a cheaper model without touching the pin.
+# Effort is medium everywhere — the tier picks the model, not the effort.
+CLAUDE_TIERS = {
+    "rote": ("claude-sonnet-5-5", "medium"),
+    "typical": ("claude-opus-5-5", "medium"),
+    "open-ended": ("claude-fable-5-2", "medium"),
+}
+DEFAULT_TIER = "typical"
+# Every tier name, rendered once from the table so error and usage text in
+# agent.py and here cannot drift apart as tiers are added.
+TIER_LIST = "|".join(CLAUDE_TIERS)
+# Reviewers, the librarian, the reflector and every other role on claude.
+CLAUDE_DEFAULT = ("claude-opus-5-5", "medium")
+
 
 class ForeignModel(Exception):
     """A roster entry names a model or variant other than the pin."""
+
+
+class AgentBackendError(RuntimeError):
+    """No agent backend can be chosen: a bad override, or neither CLI found."""
 
 
 def opencode_bin():
@@ -92,6 +120,84 @@ def opencode_bin():
         return found
     installed = Path.home() / ".opencode/bin/opencode"
     return str(installed) if os.access(installed, os.X_OK) else "opencode"
+
+
+def _is_executable_file(path):
+    return Path(path).is_file() and os.access(path, os.X_OK)
+
+
+def _opencode_installed():
+    """Whether opencode_bin() resolved to a real, executable file. The bare
+    "opencode" fallback (nothing found) must not count, or every machine
+    would look opencode-installed and the claude backend could never win."""
+    resolved = opencode_bin()
+    if "/" in resolved:
+        return _is_executable_file(resolved)
+    found = shutil.which(resolved)
+    return bool(found) and _is_executable_file(found)
+
+
+def claude_bin():
+    """The claude CLI: PATH, then the local installer's
+    ~/.claude/local/claude. None when neither is there."""
+    found = shutil.which("claude")
+    if found:
+        return found
+    local = Path.home() / ".claude/local/claude"
+    return str(local) if _is_executable_file(local) else None
+
+
+def agent_backend():
+    """Which CLI agent.py spawns roles through: "opencode" or "claude".
+
+    HARNESS_AGENT_BACKEND wins when set (any other value fails loudly). Else
+    an installed opencode wins — on a machine that has it, whatever else is
+    on PATH, roles must keep running on the pin exactly as they always have.
+    Else an installed claude. Else neither CLI exists to run anything, so
+    fail loudly rather than guess: silently switching a machine that expects
+    the pin onto paid Claude models is the failure this ordering prevents.
+    Version checking is not part of detection: an old opencode still counts
+    as installed here, and require_opencode_v2() refuses it afterwards."""
+    override = os.environ.get("HARNESS_AGENT_BACKEND", "").strip()
+    if override:
+        if override not in ("opencode", "claude"):
+            raise AgentBackendError(
+                f"HARNESS_AGENT_BACKEND={override!r} is not a backend — "
+                f"set it to 'opencode' or 'claude'")
+        return override
+    explicit = os.environ.get("OPENCODE_BIN", "")
+    if explicit.strip() and not _opencode_installed():
+        # An explicit OPENCODE_BIN is a promise that opencode lives there;
+        # falling through to claude would hide the broken pointer and
+        # silently move every role onto paid Claude models.
+        raise AgentBackendError(
+            f"OPENCODE_BIN={explicit!r} is not an executable opencode — "
+            f"opencode was expected there, so refusing to fall through "
+            f"to claude; fix OPENCODE_BIN or unset it")
+    if _opencode_installed():
+        return "opencode"
+    if claude_bin():
+        return "claude"
+    raise AgentBackendError(
+        "neither opencode nor claude found — opencode is not on PATH or in "
+        "~/.opencode/bin, and claude is not on PATH or at "
+        "~/.claude/local/claude. Install opencode with "
+        "`curl -fsSL https://opencode.ai/v2/install | bash` or install "
+        "Claude Code so `claude` is on PATH (or at ~/.claude/local/claude), "
+        "or set HARNESS_AGENT_BACKEND=opencode|claude to force one")
+
+
+def claude_model_for(role, tier=None):
+    """The (model id, effort) a role runs on through the claude backend.
+    Only implement has tiers; reviewers and every other role share
+    CLAUDE_DEFAULT. An unknown implement tier fails loudly naming every
+    tier, even though agent.py's --tier parsing rejects it first."""
+    if role == "implement":
+        tier = tier or DEFAULT_TIER
+        if tier not in CLAUDE_TIERS:
+            raise ValueError(f"unknown tier {tier!r} — use {TIER_LIST}")
+        return CLAUDE_TIERS[tier]
+    return CLAUDE_DEFAULT
 
 
 # Long enough for a cold hosted model to answer two words; short enough that

@@ -57,6 +57,12 @@ DOC_GLOBS = ("AGENTS.md", "AGENTS.local.md", "CLAUDE.md", "README.md",
              ".agents/skills/**/*.md", "harness/*.md")
 DOC_MODEL_FLAG = re.compile(r"\bopencode\b[^\n]*?\s(?:-m|--model)[ =]+([^\s`'\"]+)")
 SHELL_MODEL_FLAG = re.compile(r"\bopencode\b.*\s(?:-m|--model|--variant)\b")
+# The one claude-backend line this gate exempts, spelled exactly as agent.py
+# writes it: its tier model variable under --model. The exemption is anchored
+# to scripts/agent.py alone (see script_problems): the same line in any other
+# file — above all on an `opencode` invocation — still fails. Anything else
+# carrying a model flag (an opencode -m that merely mentions claude) fails too.
+CLAUDE_MODEL_FLAG = re.compile(r"""["']--model["'],\s*claude_model\b""")
 
 
 def strip_jsonc(text):
@@ -313,9 +319,12 @@ def tui_problems(root):
 
 def script_problems(root):
     """opencode model flags in the harness scripts. Python may pass -m only
-    with OPENCODE_MODEL_ARG on the same line; shell may not pass one at all,
-    since it has no way to read the constant. Tests are skipped: they assert
-    on argv, they don't build it."""
+    with OPENCODE_MODEL_ARG on the same line (the claude backend's one line
+    in scripts/agent.py passing its tier variable under --model,
+    CLAUDE_MODEL_FLAG, is exempt there and only there: a Claude id, never an
+    opencode model); shell may not pass one at all, since it has no way to
+    read the constant. Tests are skipped: they assert on argv, they don't
+    build it."""
     problems = []
     scripts = root / "scripts"
     if not scripts.is_dir():
@@ -333,8 +342,16 @@ def script_problems(root):
             continue
         for number, line in enumerate(text.splitlines(), 1):
             if python:
+                # Only agent.py's claude line is exempt (CLAUDE_MODEL_FLAG):
+                # the substring test this replaces let any opencode -m line
+                # mentioning claude — a comment, a variable — walk past, and
+                # an unanchored regex let the same line in any other file
+                # (an opencode --model wearing a claude variable) walk past.
+                claude_exempt = (rel.as_posix() == "scripts/agent.py"
+                                 and CLAUDE_MODEL_FLAG.search(line))
                 if (re.search(r"""["'](?:-m|--model|--variant)["']""", line)
-                        and "OPENCODE_MODEL_ARG" not in line):
+                        and "OPENCODE_MODEL_ARG" not in line
+                        and not claude_exempt):
                     problems.append(f"{rel}:{number}: opencode model flag not from "
                                     f"OPENCODE_MODEL_ARG — {line.strip()}")
             elif SHELL_MODEL_FLAG.search(line) and not line.lstrip().startswith("#"):

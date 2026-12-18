@@ -32,13 +32,16 @@ that's the packet's job, and pasting it doubles the cost.
 
 **In opencode, always spawn the reviewers natively as parallel subagents —
 never `scripts/harness agent`.** That script is how every tool except opencode
-runs reviewers through opencode; inside opencode the generated agents
-already carry the pinned `model:` line, so shelling out buys nothing.
+runs reviewers through the detected backend; inside opencode the generated
+agents already carry the pinned `model:` line, so shelling out buys nothing.
 
-Everywhere else, go off the account: run each reviewer through opencode —
-each as its own background command, so the applicable roles run at once.
-opencode runs every role on the one pinned model (`scripts/harness models`); never
-pick, pass or configure another. The design model must support image input. Outside opencode only (in opencode, spawn native
+Everywhere else, go off the account: run each reviewer through
+`scripts/harness agent` — each as its own background command, so the
+applicable roles run at once. The backend is auto-detected: on opencode,
+every role runs on the one pinned model (`scripts/harness models`); off
+opencode, they run through the claude CLI on `claude-opus-5-5` medium,
+automatically (`CLAUDE_DEFAULT` in `models.py`) — the caller picks neither.
+The design model must support image input. Outside opencode only (in opencode, spawn native
 subagents instead — never run these):
 
 ```bash
@@ -98,9 +101,11 @@ nobody looked at is the defect.
   else's commit.
 - **Know which model each path runs.** A native Claude Code spawn runs the model and
   effort in the reviewer's `.claude/agents/` frontmatter. Through
-  `scripts/harness agent`, and in any native opencode spawn, every role runs on
-  the one pinned opencode model — there is nothing to fit. Under Codex every
-  role inherits the host model.
+  `scripts/harness agent` on the opencode backend, and in any native opencode
+  spawn, every role runs on the one pinned opencode model — there is nothing
+  to fit. Off opencode, `scripts/harness agent` runs reviewers through the
+  claude CLI on `claude-opus-5-5` medium, automatically. Under Codex every
+  role inherits the host model native to that session.
 - **One reviewer looks at pixels.** In the project this came from, both diff
   readers passed a card that clipped every value it existed to show — and were
   right to: nothing in the diff was wrong. The defect lived in the render, in a

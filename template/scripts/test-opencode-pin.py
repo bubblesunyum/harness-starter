@@ -199,6 +199,40 @@ class PinCheckTests(unittest.TestCase):
                            '"-m", "opencode-go/cheap-bulk", "go"])\n')
         self.assert_fails_naming("scripts/spawn.py:2")
 
+    def test_a_claude_cli_model_flag_is_not_an_opencode_model(self):
+        # The claude backend passes its tier models with --model; those are
+        # Claude ids, never opencode models, so the pin gate ignores them —
+        # while the opencode case above still fails.
+        planted = self.root / "scripts/spawn.py"
+        planted.write_text('import subprocess\nsubprocess.run(["claude", "-p", '
+                           '"--model", claude_model, "go"])\n')
+        out = self.check()
+        self.assertEqual(out.returncode, 0, out.stdout)
+        self.assertIn(f"pinned to {OPENCODE_MODEL_ARG}", out.stdout)
+
+    def test_an_opencode_model_flag_with_a_claude_variable_outside_agent_py_fails(self):
+        # The CLAUDE_MODEL_FLAG exemption is anchored to scripts/agent.py:
+        # the same "--model", claude_model line on an opencode invocation in
+        # any other file is still an opencode model flag not from the pin.
+        # (The unplanted copy passes, so agent.py's own line stays exempt.)
+        planted = self.root / "scripts/spawn.py"
+        planted.write_text('import subprocess\nsubprocess.run(["opencode", "run", '
+                           '"--model", claude_model, "go"])\n')
+        self.assert_fails_naming("scripts/spawn.py:2")
+
+    def test_an_opencode_line_merely_mentioning_claude_still_fails(self):
+        # The exemption is anchored to agent.py's exact claude line
+        # ("--model", claude_model): an opencode -m that only mentions
+        # claude in a comment or a variable is still an opencode model flag.
+        planted = self.root / "scripts/spawn.py"
+        for line in ('subprocess.run(["opencode", "run", "-m", '
+                     '"opencode-go/cheap-bulk", "go"])  # claude\n',
+                     'subprocess.run(["opencode", "run", "-m", '
+                     'claude_model, "go"])\n'):
+            with self.subTest(line=line):
+                planted.write_text("import subprocess\n" + line)
+                self.assert_fails_naming("scripts/spawn.py:2")
+
     def test_a_shell_script_passing_a_model_fails(self):
         planted = self.root / "scripts/spawn.sh"
         planted.write_text("#!/bin/bash\nopencode run -m opencode-go/cheap-bulk go\n")

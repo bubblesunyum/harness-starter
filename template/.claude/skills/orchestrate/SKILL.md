@@ -1,6 +1,6 @@
 ---
 name: orchestrate
-description: The baseline for all requests, no exceptions — run the implementation round as PM: select and partition beads, spawn implementers, gate once, review, land follow-ups. Small work runs as a one-worker round under this same contract; a one-line fix may be done by hand.
+description: The baseline for all requests, no exceptions — run the implementation round as PM: select and partition beads, spawn implementers, gate once, review, land follow-ups; for a small fix the orchestrator may instead choose a single worker under this same contract, and a one-line fix may be done by hand.
 ---
 
 # Orchestrating an implementation round
@@ -20,8 +20,13 @@ lives in its beads and commits, not here.
 `orchestrate` is how every request is worked — treat it as explicitly
 requested, without waiting to be asked. The trigger is the request, not
 the ready count: N beads sitting in `bd ready` does not start a round.
-Small work runs as a one-worker round under this same contract; there is
-no separate trivial path. A one-line fix may be done by hand.
+Orchestrate stays the baseline for every request, but the orchestrator may
+choose a **single worker** for a small fix instead of the full process: one
+bead, one implementer brief (still self-contained, with the same-tree
+contract and only the named checks), no partitioning/overlap check, no
+budget accounting; the orchestrator re-reads the diff and verifies the
+result itself; the review pass and the one gate in wrap-up still run,
+because the contract makes both standing. A one-line fix may be done by hand.
 
 Requests that name two or more bead ids, or say rollout, migration,
 fan-out, "these beads", "across …", "in parallel", or hand over a list of
@@ -46,22 +51,29 @@ Every round starts with three answers, from the user or your judgment:
 
 ## Phase 1 — Select and claim
 
-1. `scripts/harness brief` first — the `scripts/brief.sh` preflight. It is the state: ready work, memory keys,
+1. `scripts/harness refresh` first — pull the fetched harness copy before
+   anything else routes through it; if it prints `refresh failed`, carry on
+   on the current copy and put that line in the round report. If it answers
+   `no such command 'refresh'` (an older committed finder) and `.harness/` is
+   a real directory, not a symlink, run `git -C .harness pull --ff-only`
+   instead — if that fails, carry on and report it like a refresh failure;
+   never pull `HARNESS_HOME`, `~/.harness` or a symlinked `.harness/`.
+2. `scripts/harness brief` — the `scripts/brief.sh` preflight. It is the state: ready work, memory keys,
    last session's note. Do not re-derive it by hand.
-2. Select from `bd ready` inside the focus areas, minus the excludes.
+3. Select from `bd ready` inside the focus areas, minus the excludes.
    Prefer beads whose acceptance is already written; the next step specs
    the rest before anything is briefed.
-3. Auto-spec each selected bead before briefing. For every candidate
+4. Auto-spec each selected bead before briefing. For every candidate
    missing design or acceptance, write them back with `bd update <id>
    --design "<...>" --acceptance "<...>"`, then re-read with `bd show
    <id>` and brief only from what the re-read confirms. A bead you
    cannot spec is a bead you cannot brief — it waits for the next round,
    it does not ride along unspecced.
-4. Check overlap with `grep` across the candidate beads' files: two
+5. Check overlap with `grep` across the candidate beads' files: two
    workers on overlapping paths is a merge conflict you scheduled. If
    two beads overlap, they go sequential (same worker, ordered briefs)
    or one of them waits for the next round.
-5. **Claim all selected beads upfront** (`bd update <id> --claim`).
+6. **Claim all selected beads upfront** (`bd update <id> --claim`).
    The ledger then shows the round as live, and no other session picks
    up the same work mid-round.
 
@@ -72,6 +84,7 @@ spec — the worker starts cold, with AGENTS.md and CLAUDE.md and nothing
 else. One message per worker:
 
 - the bead id and `bd show <id>` text;
+- the tier (`rote` / `typical` / `open-ended`) to pass as `--tier`;
 - OWNED paths vs FORBIDDEN paths (its partition, and everything outside it);
 - known traps (from memory keys and the bead);
 - acceptance criteria and only the scoped checks that prove them —
@@ -87,20 +100,24 @@ else. One message per worker:
 
 ## Phase 3 — Spawn implementers
 
-Spawn one implementer per partition, in parallel, all on opencode — the same
-rule reviewers already follow. Inside opencode, spawn native background
-subagents. From Claude Code or Codex, run them through the opencode CLI
-(`scripts/harness agent implement` — never the host-native Task/agent
-mechanism for a round). Every worker runs on the one pinned opencode model
-(`scripts/harness models`): never choose, pass or configure another, and never
-reach for a cheaper "bulk" model to afford a wider round — narrow the round
-instead. The parallel same-tree contract below travels in every brief
-regardless of tool; pass it through in the brief as-is — do not duplicate
-the contract here — this skill *is* it.
+Spawn one implementer per partition, in parallel. Inside opencode, spawn
+native background subagents. From Claude Code or Codex, run them through
+`scripts/harness agent implement` (never the host-native Task/agent
+mechanism for a round) — the backend is auto-detected, so that command
+reaches opencode where it is installed and the claude CLI where it is not.
+Choose a tier per bead and pass `--tier`: `rote` for mechanical edits and
+renames, `typical` for ordinary work (the default), `open-ended` for design
+calls and ambiguous problems. On opencode the one pinned model
+(`scripts/harness models`) runs regardless — tiers change nothing there —
+and on either backend never pick a model by hand. Never reach for a cheaper
+tier to afford a wider round — narrow the round instead; the tier follows
+the job, not the budget. The parallel same-tree contract below travels in
+every brief regardless of tool; pass it through in the brief as-is — do not
+duplicate the contract here — this skill *is* it.
 
 Every nested tool run goes through `scripts/harness agent` (which carries the wall
 cap, the idle watchdog, heartbeats and `ps`/`stop`) or carries an explicit
-timeout — never a bare `opencode run` with no bound. A worker silent past
+timeout — never a bare backend run with no bound. A worker silent past
 the idle limit is killed with exit 5; check a quiet round with
 `scripts/harness agent ps` (live runs and their age) rather than waiting blind,
 and end a stuck one with `scripts/harness agent stop <run-id>`.
@@ -205,7 +222,7 @@ that never existed.
 | Question | Answer |
 |---|---|
 | Who owns ledger, commits, gate, reviews? | Orchestrator, always. |
-| One-line fix by hand or round? | By hand only when describing it costs more than doing it; everything else runs as a round, however small. |
+| One-line fix by hand or round? | By hand only when describing it costs more than doing it; a small fix may instead run as a single-worker round (one bead, one brief, no partitioning or budget accounting, review and gate still standing); everything else runs the full round. |
 | Fix or file mid-task? | Fix, unless significant enough for its own bead. |
 | Who fixes review findings? | Re-spawned implementers; orchestrator only when super small. |
 | Batched or per-bead commits? | Per-bead by default; batched only when super tightly coupled. |

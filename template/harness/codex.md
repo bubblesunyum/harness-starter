@@ -1,7 +1,9 @@
 # Codex harness guidance
 
 **Untested.** No Codex session has run the reference install yet. First
-prove it works in your environment (see the Codex section of the contract).
+prove it works in your environment (see the Codex section of the contract):
+before any task, check that session and doctor work, the brief arrived, and
+skills/reviewers resolve; report anything broken before working around it.
 
 Use `AGENTS.md` for the workflow and `CLAUDE.md` for project standards. The
 shared procedures live in `.claude/skills/`; use their Beads and handoff steps.

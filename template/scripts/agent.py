@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Runs one harness role through opencode, on the one model opencode runs on.
+"""Runs one harness role through opencode, or through the claude CLI where
+there is no opencode to run it through.
 
     scripts/harness agent <role> <message...>                   # a fresh session
     scripts/harness agent <role> --session <id> <message...>    # one more round in it
+    scripts/harness agent implement --tier rote "<brief>"       # claude backend: rote|typical|open-ended
     scripts/harness agent ps                                    # live runs and their age
     scripts/harness agent stop <run-id>                         # end one live run
 
@@ -16,9 +18,9 @@ the role is usage, never a brief — it exits 2 without spawning anything.
 
 Exits 0 with a reply; 1 when the run failed and there is no reply to trust; 2 on
 a usage error; 3 when the session is past its revision cap, without running; 4
-when opencode refused a permission — the reply is still printed, but was
-written without what it asked for; 5 when the child went silent past the idle
-limit and was killed.
+when opencode (the opencode backend) refused a permission — the reply is still
+printed, but was written without what it asked for; 5 when the child went
+silent past the idle limit and was killed.
 
 A silent child is killed: no output, events, or live tool commands for
 HARNESS_AGENT_IDLE_SECONDS (default 300) ends the run with exit 5, whatever
@@ -36,18 +38,36 @@ command, and .tmp/agent-runs/<run-id>.json carries the same for
 kills the child's process group before exiting 130, so no headless run
 outlives the wrapper that was capping it.
 
+Two backends, chosen by models.agent_backend(): HARNESS_AGENT_BACKEND
+(opencode|claude) when set, else an installed opencode, else an installed
+claude, else a loud failure naming both installs. An installed opencode
+always wins — on a machine that has it, every role runs through opencode
+exactly as it always has, on OPENCODE_MODEL at OPENCODE_VARIANT
+(scripts/harness models), and require_opencode_v2() still refuses opencode
+1.x there rather than falling through to paid Claude models. The tier table
+lives in models.py (CLAUDE_TIERS, DEFAULT_TIER, CLAUDE_DEFAULT) and applies
+only where opencode is absent: there, roles run through the claude CLI —
+implement on its --tier model (rote|typical|open-ended, default typical),
+reviewers and every other role on CLAUDE_DEFAULT. Claude ids are not opencode
+models: they are never passed to opencode, and the opencode-only pin rule
+still holds for every opencode run. If the chosen Claude model is
+unavailable, the run is retried once on the claude CLI's default model.
+
 This is how a session in any tool — Claude Code included — hands work to a
 model that isn't its own: the packet or the brief is read in a separate
-opencode process, off the caller's context, on OPENCODE_MODEL at
-OPENCODE_VARIANT (scripts/harness models). There is no flag or variable to pick
-another: a roster naming one is refused before opencode is spawned.
-(Reviewers are the exception: under opencode they always run as native
-subagents, never through this script.)
+process, off the caller's context. (Reviewers are the exception under
+opencode: there they always run as native subagents, never through this
+script. On the claude backend this script is how they run.)
 
-Roles with an agent in .opencode/agent/ (the reviewers, the librarian) run that
-agent. `implement` runs opencode's own build agent behind a short contract,
-because AGENTS.md — which opencode loads into every session — tells an agent to
-claim beads, commit and run the review pass, and all three belong to the caller.
+Roles with an agent in .opencode/agent/ (the reviewers, the librarian) run
+that agent under opencode; `implement` runs opencode's own build agent
+behind a short contract, because AGENTS.md — which opencode loads into every
+session — tells an agent to claim beads, commit and run the review pass, and
+all three belong to the caller. The claude backend carries the same contract
+as --append-system-prompt for implement, runs the other roles through
+--agent where .claude/agents/<role>.md defines one, and runs only summarize
+— the one role with no agent file — as a plain read-only prompt instead of
+refusing it; any other role without its file is refused.
 
 A session takes at most MAX_ROUNDS messages: the brief and two revisions. Past
 that the script refuses, because a fourth "please fix" rarely lands where the
@@ -75,9 +95,11 @@ OPENCODE_AGENTS = ROOT / ".opencode/agent"
 # behind it, so a shadow still finds the siblings it did not replace.
 sys.path.insert(0, str(HARNESS / "scripts"))
 sys.path.insert(0, str(ROOT / "scripts"))
-from models import (OPENCODE_MODEL, OPENCODE_MODEL_ARG, OPENCODE_VARIANT,
-                    ForeignModel, catalog_entry, model_for, opencode_bin,
-                    variant_for)
+from models import (CLAUDE_TIERS, DEFAULT_TIER, OPENCODE_MODEL,
+                    OPENCODE_MODEL_ARG, OPENCODE_VARIANT, TIER_LIST,
+                    AgentBackendError, ForeignModel, agent_backend,
+                    catalog_entry, claude_bin, claude_model_for, model_for,
+                    opencode_bin, variant_for)
 
 MAX_ROUNDS = 3
 # Long enough for an implementer that runs the gate twice; short enough that a
@@ -116,11 +138,12 @@ for this session:
 - Do not run scripts/harness review or spawn reviewers. You are being reviewed.
 - Stay inside the brief. Something else worth doing goes in your report, not \
 in the diff.
-- Run scripts/harness verify before you finish, and fix what it catches.
+- Run only the checks the brief names, and never scripts/harness verify — \
+the caller runs the gate once on the finished tree.
 
-End with a short report: the files you changed, what the verify run said, and \
-anything you were unsure of or left undone. Say so plainly if you could not \
-finish — a half-done change reported as done costs the caller a review round.
+End with a short report: the files you changed, what each named check printed, \
+and anything you were unsure of or left undone. Say so plainly if you could \
+not finish — a half-done change reported as done costs the caller a review round.
 
 The brief:
 
@@ -136,18 +159,48 @@ EVAL_FORBIDDEN_COMMANDS = ("*harness verify*", "*verify.sh*", "*harness eval*",
                            "*eval.sh*", "*harness agent*", "*agent.py*")
 EVAL_VERIFY_LINE = ("- Do not run scripts/harness verify, eval or agent: this run "
                     "is an eval, and they are blocked.\n")
+# The contract bullet the eval variant swaps out. implement_contract() matches
+# on this exact line, so contract wording drifts here or not at all.
+NORMAL_VERIFY_LINE = ("- Run only the checks the brief names, and never "
+                      "scripts/harness verify — the caller runs the gate "
+                      "once on the finished tree.\n")
 
 
 def in_eval():
     return bool(os.environ.get("HARNESS_IN_EVAL"))
 
 
+def _eval_disallowed_tools():
+    """Claude --disallowedTools rules denying the commands opencode denies
+    in eval (EVAL_FORBIDDEN_COMMANDS). Derived from that one list so the two
+    backends block the same things: the opencode patterns are substring
+    globs, so a leading-wildcard verb phrase keeps its leading wildcard and
+    takes Claude's trailing :* (any arguments), while a bare filename stays
+    a substring."""
+    rules = []
+    for pattern in EVAL_FORBIDDEN_COMMANDS:
+        core = pattern.strip("*")
+        if pattern.startswith("*") and " " in core:
+            rules.append(f"Bash(*{core}:*)")
+        elif " " in core:
+            rules.append(f"Bash({core}:*)")
+        else:
+            rules.append(f"Bash(*{core}*)")
+    return rules
+
+
 def implement_contract():
     if not in_eval():
         return IMPLEMENT_CONTRACT
-    return IMPLEMENT_CONTRACT.replace(
-        "- Run scripts/harness verify before you finish, and fix what it catches.\n",
-        EVAL_VERIFY_LINE)
+    # A plain replace would silently hand an eval worker the normal contract
+    # (gate and all) if the bullet's wording ever drifts from the line below.
+    if NORMAL_VERIFY_LINE not in IMPLEMENT_CONTRACT:
+        raise AssertionError(
+            "IMPLEMENT_CONTRACT is missing the line implement_contract() "
+            f"swaps for evals: {NORMAL_VERIFY_LINE!r} — update "
+            "NORMAL_VERIFY_LINE with the contract, or eval workers will be "
+            "told to run the gate")
+    return IMPLEMENT_CONTRACT.replace(NORMAL_VERIFY_LINE, EVAL_VERIFY_LINE)
 
 
 def strip_ansi(line):
@@ -189,23 +242,44 @@ def require_opencode_v2():
 
 
 def parse_args(argv):
-    """(role, session or None, message). `-h`/`--help` after the role is usage,
-    never a brief; only an empty message is refused."""
+    """(role, session or None, message, tier). `--session <id>` and
+    `--tier <t>`/`--tier=<t>` are recognised only before the message, in
+    either order; everything from the first other token on is the message,
+    dashes and all. `tier` is the implement tier (the default when none is
+    given) and None for every other role. `-h`/`--help` after the role is
+    usage, never a brief; only an empty message is otherwise refused."""
     if len(argv) < 2 or argv[0] in ("-h", "--help"):
         print(__doc__.strip().split("\n\n")[1], file=sys.stderr)
         sys.exit(2)
-    role, rest, session = argv[0], argv[1:], None
-    if rest[:1] == ["--session"]:
-        if len(rest) < 3:
-            fail("--session needs an id and a message", 2)
-        session, rest = rest[1], rest[2:]
+    role, rest, session, tier = argv[0], argv[1:], None, None
+    while rest:
+        if rest[0] == "--session":
+            if len(rest) < 3:
+                fail("--session needs an id and a message", 2)
+            session, rest = rest[1], rest[2:]
+        elif rest[0] == "--tier":
+            if len(rest) < 2:
+                fail(f"--tier needs a value — use {TIER_LIST}", 2)
+            tier, rest = rest[1], rest[2:]
+        elif rest[0].startswith("--tier="):
+            tier, rest = rest[0][len("--tier="):], rest[1:]
+        else:
+            break
+    if tier is not None:
+        if role != "implement":
+            fail(f"--tier is only for implement — {role} has no tiers "
+                 f"({TIER_LIST})", 2)
+        if tier not in CLAUDE_TIERS:
+            fail(f"unknown tier {tier!r} — use {TIER_LIST}", 2)
     if any(token in ("-h", "--help") for token in rest):
         print(__doc__.strip().split("\n\n")[1], file=sys.stderr)
         sys.exit(2)
     message = " ".join(rest).strip()
     if not message:
         fail("an empty message — say what the role should do", 2)
-    return role, session, message
+    if role == "implement":
+        tier = tier or DEFAULT_TIER
+    return role, session, message, tier
 
 
 def agent_for(role):
@@ -589,6 +663,10 @@ def live_runs():
     directory = runs_dir()
     live, now = [], time.time()
     for path in sorted(directory.glob("*.json")):
+        # Claude round counters live here too, but they are not live runs:
+        # pruning one as "dead" would silently reset a session's round cap.
+        if path.name.startswith("claude-session-"):
+            continue
         try:
             info = json.loads(path.read_text())
         except (OSError, json.JSONDecodeError):
@@ -687,8 +765,12 @@ def _drain(stream, chunks, shared, sniff_session):
                     event = json.loads(line)
                 except json.JSONDecodeError:
                     continue
-                if isinstance(event, dict) and event.get("sessionID"):
-                    shared["session_id"] = event["sessionID"]
+                if isinstance(event, dict):
+                    # opencode names it sessionID, claude's stream-json
+                    # session_id; either one is the id a revision resumes.
+                    found = event.get("sessionID") or event.get("session_id")
+                    if found:
+                        shared["session_id"] = found
     except (OSError, ValueError):
         pass
     finally:
@@ -718,69 +800,30 @@ def require_pin(model, variant):
              f"only on {OPENCODE_MODEL_ARG} (scripts/harness models)")
 
 
-def run_agent(role, agent, model, variant, session, prompt):
-    """(reply, session id, refused permissions) from one `opencode run`, or
-    fail loudly. Output is drained on threads so the wait loop can watch the
-    idle and wall clocks, heartbeat, and keep the status file fresh."""
-    require_pin(model, variant)
-    # -m carries the variant too, including for `implement`, which runs
-    # opencode's own build agent with no file of ours at all. opencode 2
-    # dropped `--variant` for `-m provider/model#variant`.
-    # `--standalone`: opencode 2 otherwise hands the run to a shared background
-    # service, which never sees this process's OPENCODE_CONFIG_CONTENT (so no
-    # agent promotion and no temp-dir grant) and interrupts runs sharing it.
-    command = [opencode_bin(), "run", "--standalone", "--format", "json", "--agent", agent,
-               "-m", OPENCODE_MODEL_ARG]
-    if session:
-        command += ["--session", session]
-    env = dict(os.environ)
-    env["OPENCODE_CONFIG_CONTENT"] = agent_config(agent)
-    # The opencode session plugin injects the brief into every session's
-    # system prompt; a headless run already carries its brief in the message,
-    # so it opts out here rather than paying for the brief twice.
-    env["HARNESS_AGENT_RUN"] = "1"
-    idle_timeout = _seconds_env("HARNESS_AGENT_IDLE_SECONDS", IDLE_TIMEOUT_SECONDS)
-    heartbeat_every = _seconds_env("HARNESS_AGENT_HEARTBEAT_SECONDS", HEARTBEAT_SECONDS)
-    tool_timeout = _seconds_env("HARNESS_AGENT_TOOL_SECONDS", TOOL_TIMEOUT_SECONDS)
-    # Worktree progress is implement-only: other roles shouldn't move the tree.
-    spawn_snapshot = _git_snapshot() if role == "implement" else None
-    # Before spawning: a bad HARNESS_AGENT_RUNS_DIR must fail while no child
-    # exists, not orphan one while reporting the dir.
-    status_dir = runs_dir()
-    start = time.time()
-    shared = {"last_activity": start, "session_id": session}
-    out_chunks, err_chunks = [], []
-    run_id = time.strftime("%Y%m%d-%H%M%S", time.localtime(start)) + f"-{os.getpid()}"
-    status_path = status_dir / f"{run_id}.json"
-
-    def refresh_status(progress=""):
-        write_status(status_path, run_id=run_id, role=role, agent=agent,
-                     agent_pid=os.getpid(), child_pid=proc.pid,
-                     session=shared["session_id"], started_at=start,
-                     last_activity_at=shared["last_activity"],
-                     progress=progress)
-
+def _feed_stdin(stream, text):
+    """Write a claude prompt to the child's stdin, then close it: `claude -p`
+    reads its prompt until EOF, and a broken pipe (the child died first)
+    must not raise its way out of the writer thread."""
     try:
-        # A group of its own, so killing a silent run takes the grandchildren
-        # (opencode's tool processes) with it instead of orphaning them.
-        proc = subprocess.Popen(command + ["--", prompt], stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, text=True,
-                                stdin=subprocess.DEVNULL, cwd=ROOT, env=env,
-                                start_new_session=(os.name == "posix"))
-    except FileNotFoundError:
-        fail("opencode is not on PATH or in ~/.opencode/bin — install it, set OPENCODE_BIN, "
-             "or spawn the role natively")
-    except OSError as exc:
-        fail(f"opencode can't be run ({exc}) — check the install")
-    # Everything from here on sits inside the cleanup below: once the child
-    # exists, an interrupt anywhere must still kill its group.
+        stream.write(text)
+    except OSError:
+        pass
+    finally:
+        try:
+            stream.close()
+        except OSError:
+            pass
+
+
+def _await_child(proc, threads, *, role, spawn_snapshot, shared, start,
+                 status_path, refresh_status, idle_timeout, heartbeat_every,
+                 tool_timeout):
+    """Watch one spawned child to its end: the idle and wall caps, heartbeats,
+    the status file, and killing the child's group when the wrapper is
+    interrupted. `threads` drain the pipes (and feed stdin) and must already
+    be running. Returns "idle"/"wall"/None; the status file is removed
+    either way, because a finished run is not a live one `ps` should list."""
     try:
-        readers = [threading.Thread(target=_drain, args=(proc.stdout, out_chunks, shared, True),
-                                    daemon=True),
-                   threading.Thread(target=_drain, args=(proc.stderr, err_chunks, shared, False),
-                                    daemon=True)]
-        for reader in readers:
-            reader.start()
         refresh_status(_worktree_progress(spawn_snapshot) or "")
         outcome, next_beat = None, start + heartbeat_every
         # ps gets three strikes in a row before the watch goes output-only: one
@@ -835,8 +878,9 @@ def run_agent(role, agent, model, variant, session, prompt):
             time.sleep(POLL_SECONDS)
         if outcome is not None:
             _kill_proc(proc)
-        for reader in readers:
-            reader.join(timeout=30)
+        for thread in threads:
+            thread.join(timeout=30)
+        return outcome
     except KeyboardInterrupt:
         # Ctrl-C must not orphan the headless child: the wall cap died with
         # this wrapper, so kill the whole group here, then exit 130 — the
@@ -854,9 +898,101 @@ def run_agent(role, agent, model, variant, session, prompt):
             status_path.unlink()
         except OSError:
             pass
-    stdout_text, stderr_text = "".join(out_chunks), "".join(err_chunks)
+
+
+def _run_child(command, role, agent, session, env, stdin_text=None,
+               binary="opencode", not_found_message=None, status_fields=None):
+    """(stdout, stderr, returncode, sniffed session id, outcome, idle timeout)
+    from one spawned child, watched by _await_child. The backends parse
+    their own event streams from the text. Env timeouts are read before
+    anything is spawned, so a bad one fails with no child to clean up; the
+    runs dir is made before spawning for the same reason."""
+    idle_timeout = _seconds_env("HARNESS_AGENT_IDLE_SECONDS", IDLE_TIMEOUT_SECONDS)
+    heartbeat_every = _seconds_env("HARNESS_AGENT_HEARTBEAT_SECONDS", HEARTBEAT_SECONDS)
+    tool_timeout = _seconds_env("HARNESS_AGENT_TOOL_SECONDS", TOOL_TIMEOUT_SECONDS)
+    # Worktree progress is implement-only: other roles shouldn't move the tree.
+    spawn_snapshot = _git_snapshot() if role == "implement" else None
+    status_dir = runs_dir()
+    start = time.time()
+    shared = {"last_activity": start, "session_id": session}
+    out_chunks, err_chunks = [], []
+    run_id = time.strftime("%Y%m%d-%H%M%S", time.localtime(start)) + f"-{os.getpid()}"
+    status_path = status_dir / f"{run_id}.json"
+
+    def refresh_status(progress=""):
+        write_status(status_path, run_id=run_id, role=role, agent=agent,
+                     agent_pid=os.getpid(), child_pid=proc.pid,
+                     session=shared["session_id"], started_at=start,
+                     last_activity_at=shared["last_activity"],
+                     progress=progress, **(status_fields or {}))
+
+    try:
+        # A group of its own, so killing a silent run takes the grandchildren
+        # (the child's tool processes) with it instead of orphaning them.
+        proc = subprocess.Popen(command, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True,
+                                stdin=(subprocess.PIPE if stdin_text is not None
+                                       else subprocess.DEVNULL),
+                                cwd=ROOT, env=env,
+                                start_new_session=(os.name == "posix"))
+    except FileNotFoundError:
+        fail(not_found_message
+             or f"{binary} is not on PATH — check the install")
+    except OSError as exc:
+        fail(f"{binary} can't be run ({exc}) — check the install")
+    # Everything from here on sits inside _await_child's cleanup: once the
+    # child exists, an interrupt anywhere must still kill its group.
+    readers = [threading.Thread(target=_drain, args=(proc.stdout, out_chunks, shared, True),
+                                daemon=True),
+               threading.Thread(target=_drain, args=(proc.stderr, err_chunks, shared, False),
+                                daemon=True)]
+    for reader in readers:
+        reader.start()
+    threads = list(readers)
+    if stdin_text is not None:
+        writer = threading.Thread(target=_feed_stdin,
+                                  args=(proc.stdin, stdin_text), daemon=True)
+        writer.start()
+        threads.append(writer)
+    outcome = _await_child(proc, threads, role=role,
+                           spawn_snapshot=spawn_snapshot, shared=shared,
+                           start=start, status_path=status_path,
+                           refresh_status=refresh_status,
+                           idle_timeout=idle_timeout,
+                           heartbeat_every=heartbeat_every,
+                           tool_timeout=tool_timeout)
+    return ("".join(out_chunks), "".join(err_chunks), proc.returncode,
+            shared["session_id"], outcome, idle_timeout)
+
+
+def run_agent(role, agent, model, variant, session, prompt):
+    """(reply, session id, refused permissions) from one `opencode run`, or
+    fail loudly. Output is drained on threads so the wait loop can watch the
+    idle and wall clocks, heartbeat, and keep the status file fresh."""
+    require_pin(model, variant)
+    # -m carries the variant too, including for `implement`, which runs
+    # opencode's own build agent with no file of ours at all. opencode 2
+    # dropped `--variant` for `-m provider/model#variant`.
+    # `--standalone`: opencode 2 otherwise hands the run to a shared background
+    # service, which never sees this process's OPENCODE_CONFIG_CONTENT (so no
+    # agent promotion and no temp-dir grant) and interrupts runs sharing it.
+    command = [opencode_bin(), "run", "--standalone", "--format", "json", "--agent", agent,
+               "-m", OPENCODE_MODEL_ARG]
+    if session:
+        command += ["--session", session]
+    env = dict(os.environ)
+    env["OPENCODE_CONFIG_CONTENT"] = agent_config(agent)
+    # The opencode session plugin injects the brief into every session's
+    # system prompt; a headless run already carries its brief in the message,
+    # so it opts out here rather than paying for the brief twice.
+    env["HARNESS_AGENT_RUN"] = "1"
+    stdout_text, stderr_text, returncode, sniffed, outcome, idle_timeout = _run_child(
+        command + ["--", prompt], role, agent, session, env, binary="opencode",
+        not_found_message="opencode is not on PATH or in ~/.opencode/bin — "
+                          "install it, set OPENCODE_BIN, or spawn the role natively",
+        status_fields={"backend": "opencode", "model": model, "variant": variant})
     if outcome == "idle":
-        where = f" (session {shared['session_id']})" if shared["session_id"] else ""
+        where = f" (session {sniffed})" if sniffed else ""
         fail(f"no output or tool activity for {fmt_age(idle_timeout)} — killed "
              f"the silent run{where}; "
              f"`opencode session list` shows where it got to", IDLE_EXIT)
@@ -872,20 +1008,344 @@ def run_agent(role, agent, model, variant, session, prompt):
     # carries on without whatever it asked for. A reviewer that couldn't open
     # the packet still replies — about something else.
     refused = [strip_ansi(l) for l in stderr_text.splitlines() if "auto-rejecting" in l]
-    if proc.returncode != 0 or not reply:
+    if returncode != 0 or not reply:
         # An empty reply is not a clean review. Say so rather than print
         # nothing, which the caller would read as "no findings".
         tail = (stderr_text or stdout_text).strip().splitlines()[-5:]
         what = ("with no reply" if not reply
                 else "— its reply was discarded, since a failed run's half-answer "
                      "reads like a whole one")
-        fail(f"opencode exited {proc.returncode} {what}"
+        fail(f"opencode exited {returncode} {what}"
              + "".join(f"\n  {strip_ansi(l)}" for l in tail))
     return reply, session_id, refused
 
 
+def parse_claude_events(stdout, session):
+    """(reply texts, error lines, session id) from `claude -p
+    --output-format stream-json`. Assistant messages carry the reply text;
+    the result event repeats it as `result`, so that is used only when no
+    assistant text arrived — taking both would print the answer twice."""
+    texts, errors, session_id, result_text = [], [], session, ""
+    for line in stdout.splitlines():
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        session_id = event.get("session_id") or event.get("sessionID") or session_id
+        if event.get("type") == "assistant":
+            message = event.get("message")
+            content = message.get("content") if isinstance(message, dict) else None
+            if isinstance(content, str):
+                texts.append(content)
+            elif isinstance(content, list):
+                for block in content:
+                    if isinstance(block, str):
+                        texts.append(block)
+                    elif isinstance(block, dict) and block.get("type") == "text":
+                        texts.append(block.get("text", "") or "")
+        elif event.get("type") == "result":
+            if isinstance(event.get("result"), str):
+                result_text = event["result"]
+            if event.get("is_error") or event.get("subtype") not in (None, "success"):
+                errors.append(str(event.get("result")
+                                  or event.get("subtype") or "claude run failed"))
+        elif event.get("type") == "error":
+            errors.append(explain(event.get("error", event)))
+    if not texts and result_text and not errors:
+        texts = [result_text]
+    return texts, errors, session_id
+
+
+# The real CLI (2.1.325) reports a bogus --model as an assistant message —
+# "There's an issue with the selected model (X). It may not exist or you may
+# not have access to it…" — carrying "error": "model_not_found" on the event,
+# or as "[claude-code:unrecognized_model]". The pattern therefore has to
+# cross the sentence period and match the underscore spellings too.
+_MODEL_UNAVAILABLE = re.compile(
+    r"model_not_found|unrecognized_model"
+    r"|model\b[\s\S]{0,80}?(not found|not available|unavailable|invalid"
+    r"|does not exist|may not exist|may not have access)"
+    r"|(invalid|unknown|no such) model", re.I)
+
+
+def _model_unavailable(text):
+    """Whether claude text says the chosen model itself is the problem —
+    the one failure worth exactly one retry on the CLI's default model."""
+    return bool(_MODEL_UNAVAILABLE.search(text or ""))
+
+
+def _structured_model_unavailable(stdout):
+    """Whether a stream-json event names the model failure in an error
+    location: an `error`/`errors` value, a top-level subtype/code, or an
+    error result's fields (`is_error`, or a non-success subtype). Tool
+    inputs and assistant text are content, not signals — a successful
+    Grep whose pattern is "model_not_found" must
+    not read as one — so nothing outside those locations is scanned. The
+    assistant-text shape carries `error` alongside its prose, so the
+    structured signal fires even when the prose arrives as a reply."""
+    tokens = ("model_not_found", "unrecognized_model")
+
+    def hit(value):
+        if isinstance(value, str):
+            lowered = value.strip().lower()
+            return any(token in lowered for token in tokens)
+        if isinstance(value, dict):
+            return any(hit(child) for child in value.values())
+        if isinstance(value, (list, tuple)):
+            return any(hit(child) for child in value)
+        return False
+
+    for line in (stdout or "").splitlines():
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        candidates = [event.get(key) for key in ("error", "errors", "subtype", "code")
+                      if key in event]
+        if (event.get("type") == "result"
+                and (event.get("is_error")
+                     or event.get("subtype") not in (None, "success"))):
+            candidates.extend(event.get(key)
+                              for key in ("result", "subtype", "code")
+                              if key in event)
+        if event.get("type") == "error":
+            candidates.extend(event.get(key)
+                              for key in ("code", "message", "name", "subtype")
+                              if key in event)
+        if any(hit(candidate) for candidate in candidates):
+            return True
+    return False
+
+
+def _only_model_error_texts(texts):
+    """Whether every assistant text is itself the model-unavailable message.
+    The real CLI sends that message as an assistant text, so a run whose
+    only text is the error still counts as having no reply to trust."""
+    nonempty = [text for text in texts if text.strip()]
+    return bool(nonempty) and all(_model_unavailable(text) for text in nonempty)
+
+
+def _claude_rounds_path(session):
+    safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(session))
+    return runs_dir() / f"claude-session-{safe}.json"
+
+
+def claude_rounds_so_far(session):
+    """Rounds already spent on a claude session, from its counter file in
+    the runs dir (opencode keeps its sessions in its own DB; claude's
+    --resume keeps the thread, but not a count this script can read back).
+    A missing file is a fresh session; a corrupt one fails loudly, because
+    miscounting would quietly lift the revision cap."""
+    path = _claude_rounds_path(session)
+    if not path.exists():
+        return 0
+    try:
+        rounds = json.loads(path.read_text())["rounds"]
+        if isinstance(rounds, bool) or not isinstance(rounds, int) or rounds < 0:
+            raise ValueError("rounds is not a non-negative integer")
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        fail(f"can't read claude rounds for session {session} ({path}: {exc}) "
+             f"— the round cap can't be checked, so nothing was sent")
+    return rounds
+
+
+def _record_claude_round(session, role, rounds):
+    path = _claude_rounds_path(session)
+    try:
+        path.write_text(json.dumps(
+            {"session": session, "role": role, "rounds": rounds}))
+    except OSError as exc:
+        fail(f"can't record claude rounds for session {session} ({path}: {exc}) "
+             f"— the reply above stands, but a revision round may be miscounted")
+
+
+def claude_agent_for(role):
+    """The --agent name for a claude role: its .claude/agents/<role>.md file,
+    or None when the role runs with no agent (implement, behind the contract
+    instead; and summarize, the one role with no agent brief to lose, as a
+    plain read-only prompt). Every other role missing its file fails loudly,
+    like agent_for() on opencode: a typo'd role running as a plain prompt
+    would silently review without the agent prompt that is the whole point
+    of the run."""
+    if role == "implement":
+        return None
+    if (ROOT / ".claude/agents" / f"{role}.md").is_file():
+        return role
+    if role == "summarize":
+        return None
+    fail(f"no .claude/agents/{role}.md — check the role name against "
+         f".claude/agents/ (the claude backend reads the agent from there)")
+
+
+def _run_claude_once(role, agent_name, claude_model, effort, session, prompt,
+                     append_system_prompt):
+    """One `claude -p` attempt: (texts, errors, session id, returncode,
+    stdout, stderr). The prompt rides stdin, not argv — briefs are long and
+    may start with a dash. claude_model None omits --model entirely (the
+    fallback attempt), keeping the same effort."""
+    binary = claude_bin() or "claude"
+    command = [binary, "-p", "--output-format", "stream-json", "--verbose"]
+    if claude_model is not None:
+        command += ["--model", claude_model, "--effort", effort]
+    else:
+        command += ["--effort", effort]
+    if role == "implement":
+        command += ["--permission-mode", "acceptEdits",
+                    "--append-system-prompt", append_system_prompt,
+                    "--allowedTools", "Bash Edit Write Read Grep Glob"]
+    else:
+        if agent_name is not None:
+            command += ["--agent", agent_name]
+        command += ["--permission-mode", "default",
+                    "--allowedTools", "Read Grep Glob Bash"]
+    if in_eval():
+        # Prose alone does not stop an eval worker nesting gates and evals;
+        # the CLI denies the same commands opencode denies, in argv.
+        command += ["--disallowedTools", " ".join(_eval_disallowed_tools())]
+    if session:
+        command += ["--resume", session]
+    env = dict(os.environ)
+    env["HARNESS_AGENT_RUN"] = "1"
+    stdout_text, stderr_text, returncode, sniffed, outcome, idle_timeout = _run_child(
+        command, role, agent_name or role, session, env, stdin_text=prompt,
+        binary="claude",
+        not_found_message="claude is not on PATH or at "
+                          "~/.claude/local/claude — install Claude Code, or "
+                          "set HARNESS_AGENT_BACKEND=opencode to use opencode",
+        status_fields={"backend": "claude", "model": claude_model,
+                       "effort": effort})
+    if outcome == "idle":
+        where = f" (session {sniffed})" if sniffed else ""
+        fail(f"no output or tool activity for {fmt_age(idle_timeout)} — killed "
+             f"the silent claude run{where}", IDLE_EXIT)
+    if outcome == "wall":
+        where = (f" — resume it with --session {sniffed}" if sniffed
+                 else " — it produced no session to resume")
+        fail(f"no reply after {TIMEOUT_SECONDS // 60} minutes{where}")
+    texts, errors, session_id = parse_claude_events(stdout_text, sniffed or session)
+    return texts, errors, session_id, returncode, stdout_text, stderr_text
+
+
+def run_claude(role, tier, session, message):
+    """(reply, session id, model fell back from or None) from one claude run,
+    or fail loudly. A chosen model the CLI says is not found / not available
+    / invalid is retried once with no --model (the CLI default) at the same
+    effort; any other failure is a normal failure, reported like opencode's.
+    The signal is read structured-first: the real CLI sends the failure as
+    an assistant text (so "no answer yet" is no signal at all), carrying
+    "error": "model_not_found" on the event, or an unrecognized_model text.
+    Neither signal discards a successful reply: both count only on a failed
+    run, a reply-less run, or a run whose only text is the error itself."""
+    agent_name = claude_agent_for(role)
+    claude_model, effort = claude_model_for(role, tier)
+    # The contract rides --append-system-prompt, never the message: the
+    # message is the brief the caller wrote, verbatim, on every round.
+    append_prompt = implement_contract() if role == "implement" else None
+    texts, errors, session_id, returncode, stdout_text, stderr_text = \
+        _run_claude_once(role, agent_name, claude_model, effort, session,
+                         message, append_prompt)
+    fell_back = None
+    # Neither signal counts on a good run (only on a failed one, a
+    # reply-less one, or one whose text is nothing but the error): a good
+    # answer that merely mentions a missing model — or greps for its name —
+    # must not be thrown away and re-asked on another model.
+    text_says_unavailable = _model_unavailable(
+        "\n".join([*texts, *errors, stderr_text]))
+    failed = bool(errors) or returncode != 0
+    if (claude_model is not None
+            and (_structured_model_unavailable(stdout_text)
+                 or text_says_unavailable)
+            and (failed or not texts
+                 or _only_model_error_texts(texts))):
+        print(f"agent.py: {claude_model} unavailable — fell back to the "
+              f"default model", file=sys.stderr)
+        fell_back = claude_model
+        texts, errors, session_id, returncode, stdout_text, stderr_text = \
+            _run_claude_once(role, agent_name, None, effort, session,
+                             message, append_prompt)
+    if errors:
+        fail("claude reported an error:\n  " + "\n  ".join(errors))
+    reply = "\n\n".join(t.strip() for t in texts if t.strip())
+    if returncode != 0 or not reply:
+        # Same rule as opencode: a failed run's half-answer is discarded,
+        # because saying nothing beats printing something untrustworthy.
+        tail = (stderr_text or stdout_text).strip().splitlines()[-5:]
+        what = ("with no reply" if not reply
+                else "— its reply was discarded, since a failed run's half-answer "
+                     "reads like a whole one")
+        fail(f"claude exited {returncode} {what}"
+             + "".join(f"\n  {strip_ansi(l)}" for l in tail))
+    return reply, session_id, fell_back
+
+
 def _interrupt(signum, frame):
     raise KeyboardInterrupt
+
+
+def _past_cap(session, round_number):
+    fail(f"session {session} has had {round_number - 1} rounds, the "
+         f"most one gets. Stop revising: finish the change yourself, "
+         f"or file what's left (bd q) and start a fresh session with a "
+         f"brief that says what the last one didn't.", 3)
+
+
+def _run_opencode_role(role, session, message, tier):
+    require_opencode_v2()
+    agent = agent_for(role)
+    try:
+        model, variant = model_for(role), variant_for(role)
+    except ForeignModel as exc:
+        fail(str(exc))
+    if role == "reviewer-design":
+        require_image_model(model)
+
+    round_number = 1
+    if session:
+        round_number = rounds_so_far(session) + 1
+        if round_number > MAX_ROUNDS:
+            _past_cap(session, round_number)
+
+    prompt = message
+    if role == "implement" and not session:
+        prompt = implement_contract() + message
+    reply, session_id, refused = run_agent(role, agent, model, variant, session, prompt)
+    print(reply)
+    # The tier is recorded but changes nothing here: opencode runs the pin
+    # whatever tier was asked for, and saying so beats silently ignoring it.
+    tier_note = f" · tier {tier} (opencode runs the pin)" if role == "implement" else ""
+    print(f"agent.py: {role} on {model} ({variant}) · session {session_id} · "
+          f"round {round_number} of {MAX_ROUNDS}{tier_note}", file=sys.stderr)
+    if refused:
+        # The reply is printed anyway — an implementer's report still says what
+        # it changed — but the exit says the run was missing something.
+        fail("opencode refused it a permission, so the reply above was written "
+             "without it:\n  " + "\n  ".join(refused), 4)
+    return 0
+
+
+def _run_claude_role(role, session, message, tier):
+    round_number = 1
+    if session:
+        round_number = claude_rounds_so_far(session) + 1
+        if round_number > MAX_ROUNDS:
+            _past_cap(session, round_number)
+    reply, session_id, fell_back = run_claude(role, tier, session, message)
+    print(reply)
+    # Recorded after the reply is printed, so a recording failure (fail()
+    # below) never swallows a run that already answered.
+    if session_id:
+        _record_claude_round(session_id, role, round_number)
+    claude_model, effort = claude_model_for(role, tier)
+    tier_segment = f" tier {tier}" if role == "implement" else ""
+    fell_segment = f" · fell back from {fell_back}" if fell_back else ""
+    print(f"agent.py: {role}{tier_segment} on {claude_model} ({effort}) via "
+          f"claude · session {session_id} · round {round_number} of "
+          f"{MAX_ROUNDS}{fell_segment}", file=sys.stderr)
+    return 0
 
 
 def main(argv):
@@ -915,38 +1375,14 @@ def main(argv):
         return cmd_ps()
     if argv[:1] == ["stop"]:
         return cmd_stop(argv[1:])
-    role, session, message = parse_args(argv)
-    require_opencode_v2()
-    agent = agent_for(role)
+    role, session, message, tier = parse_args(argv)
     try:
-        model, variant = model_for(role), variant_for(role)
-    except ForeignModel as exc:
+        backend = agent_backend()
+    except AgentBackendError as exc:
         fail(str(exc))
-    if role == "reviewer-design":
-        require_image_model(model)
-
-    round_number = 1
-    if session:
-        round_number = rounds_so_far(session) + 1
-        if round_number > MAX_ROUNDS:
-            fail(f"session {session} has had {round_number - 1} rounds, the "
-                 f"most one gets. Stop revising: finish the change yourself, "
-                 f"or file what's left (bd q) and start a fresh session with a "
-                 f"brief that says what the last one didn't.", 3)
-
-    prompt = message
-    if role == "implement" and not session:
-        prompt = implement_contract() + message
-    reply, session_id, refused = run_agent(role, agent, model, variant, session, prompt)
-    print(reply)
-    print(f"agent.py: {role} on {model} ({variant}) · session {session_id} · "
-          f"round {round_number} of {MAX_ROUNDS}", file=sys.stderr)
-    if refused:
-        # The reply is printed anyway — an implementer's report still says what
-        # it changed — but the exit says the run was missing something.
-        fail("opencode refused it a permission, so the reply above was written "
-             "without it:\n  " + "\n  ".join(refused), 4)
-    return 0
+    if backend == "claude":
+        return _run_claude_role(role, session, message, tier)
+    return _run_opencode_role(role, session, message, tier)
 
 
 if __name__ == "__main__":

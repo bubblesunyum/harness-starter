@@ -9,6 +9,7 @@ the pinned roster with or without a terminal and never offers another model,
 and a roster naming anything else is refused by every reader.
 """
 
+import contextlib
 import json
 import io
 import os
@@ -296,6 +297,176 @@ class BudgetTests(unittest.TestCase):
 
     def test_an_unknown_role_has_no_budget(self):
         self.assertEqual(self.budget("nonsense"), 0)
+
+
+class BackendDetectionTests(unittest.TestCase):
+    """agent_backend(): override, then an installed opencode, then an
+    installed claude, else a loud failure. OPENCODE_BIN and
+    HARNESS_AGENT_BACKEND are popped in every case — this Mac really has an
+    opencode in ~/.opencode/bin, and a test that inherits that (or an
+    exported override) would prove nothing."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="models backend ")
+        self.addCleanup(self.temp.cleanup)
+        root = Path(self.temp.name)
+        self.home = root / "home"
+        self.home.mkdir()
+        self.empty = root / "empty"
+        self.empty.mkdir()
+        self.both = root / "both"
+        self.only_opencode = root / "only-opencode"
+        self.only_claude = root / "only-claude"
+        for directory, names in ((self.both, ("opencode", "claude")),
+                                 (self.only_opencode, ("opencode",)),
+                                 (self.only_claude, ("claude",))):
+            directory.mkdir()
+            for name in names:
+                self._fake(directory / name)
+        self.installer_home = root / "installer-home"
+        self._fake(self.installer_home / ".opencode/bin/opencode")
+        self.local_home = root / "local-home"
+        self._fake(self.local_home / ".claude/local/claude")
+
+    def _fake(self, path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("#!/bin/sh\nexit 0\n")
+        path.chmod(0o755)
+        return path
+
+    @contextlib.contextmanager
+    def _patched(self, path=None, home=None, override=None):
+        env = {"PATH": str(path or self.empty), "HOME": str(home or self.home)}
+        if override is not None:
+            env["HARNESS_AGENT_BACKEND"] = override
+        with mock.patch.dict(os.environ):
+            os.environ.pop("OPENCODE_BIN", None)
+            os.environ.pop("HARNESS_AGENT_BACKEND", None)
+            os.environ.update(env)
+            yield
+
+    def test_the_override_wins_over_everything_installed(self):
+        with self._patched(path=self.both, override="claude"):
+            self.assertEqual(models.agent_backend(), "claude")
+        with self._patched(path=self.empty, override="opencode"):
+            self.assertEqual(models.agent_backend(), "opencode")
+
+    def test_an_installed_opencode_wins_even_with_claude_present(self):
+        # The bubbles'-Mac path: tiers must change nothing there.
+        with self._patched(path=self.both):
+            self.assertEqual(models.agent_backend(), "opencode")
+
+    def test_the_installer_bin_counts_as_installed_off_path(self):
+        with self._patched(path=self.only_claude, home=self.installer_home):
+            self.assertEqual(models.agent_backend(), "opencode")
+
+    def test_claude_wins_when_there_is_no_opencode(self):
+        with self._patched(path=self.only_claude):
+            self.assertEqual(models.agent_backend(), "claude")
+
+    def test_the_local_claude_install_counts_off_path(self):
+        with self._patched(path=self.empty, home=self.local_home):
+            self.assertEqual(models.agent_backend(), "claude")
+
+    def test_the_bare_opencode_fallback_is_not_an_install(self):
+        # opencode_bin() falls back to the bare name when nothing is found;
+        # counting that as present would make the claude backend unreachable.
+        with self._patched(path=self.only_claude):
+            self.assertEqual(models.opencode_bin(), "opencode")
+            self.assertEqual(models.agent_backend(), "claude")
+
+    def test_neither_cli_fails_loudly_naming_both_installs(self):
+        with self._patched(path=self.empty):
+            with self.assertRaises(models.AgentBackendError) as caught:
+                models.agent_backend()
+        message = str(caught.exception)
+        self.assertIn("neither opencode nor claude", message)
+        self.assertIn("opencode.ai/v2/install", message)
+        self.assertIn("Claude Code", message)
+        self.assertIn("HARNESS_AGENT_BACKEND=opencode|claude", message)
+
+    def test_a_bad_override_value_names_the_two_choices(self):
+        with self._patched(path=self.both, override="codex"):
+            with self.assertRaises(models.AgentBackendError) as caught:
+                models.agent_backend()
+        message = str(caught.exception)
+        self.assertIn("HARNESS_AGENT_BACKEND='codex'", message)
+        self.assertIn("'opencode'", message)
+        self.assertIn("'claude'", message)
+
+    def test_a_broken_explicit_opencode_bin_fails_loudly_instead_of_claude(self):
+        # OPENCODE_BIN promised opencode at that path; a missing or
+        # non-executable file there must not silently select claude.
+        not_executable = self.empty / "opencode"
+        not_executable.write_text("#!/bin/sh\nexit 0\n")
+        not_executable.chmod(0o644)
+        for broken in (str(self.empty / "no-such-opencode"),
+                       str(not_executable)):
+            with self.subTest(broken=broken):
+                with self._patched(path=self.only_claude):
+                    os.environ["OPENCODE_BIN"] = broken
+                    with self.assertRaises(models.AgentBackendError) as caught:
+                        models.agent_backend()
+                message = str(caught.exception)
+                self.assertIn(broken, message)
+                self.assertIn("OPENCODE_BIN", message)
+                self.assertIn("opencode was expected", message)
+
+    def test_a_working_explicit_opencode_bin_selects_opencode(self):
+        with self._patched(path=self.only_claude):
+            os.environ["OPENCODE_BIN"] = str(self.only_opencode / "opencode")
+            self.assertEqual(models.agent_backend(), "opencode")
+
+
+class ClaudeTierTests(unittest.TestCase):
+    """The tier table models.py owns for the claude backend, and only it."""
+
+    def test_the_tier_table_is_exactly_the_three_named_tiers(self):
+        self.assertEqual(models.CLAUDE_TIERS, {
+            "rote": ("claude-sonnet-5-5", "medium"),
+            "typical": ("claude-opus-5-5", "medium"),
+            "open-ended": ("claude-fable-5-2", "medium"),
+        })
+        self.assertEqual(list(models.CLAUDE_TIERS),
+                         ["rote", "typical", "open-ended"])
+        self.assertEqual(models.DEFAULT_TIER, "typical")
+        self.assertEqual(models.CLAUDE_DEFAULT, ("claude-opus-5-5", "medium"))
+
+    def test_implement_tiers_and_the_default(self):
+        self.assertEqual(models.claude_model_for("implement", "rote"),
+                         ("claude-sonnet-5-5", "medium"))
+        self.assertEqual(models.claude_model_for("implement", "typical"),
+                         ("claude-opus-5-5", "medium"))
+        self.assertEqual(models.claude_model_for("implement", "open-ended"),
+                         ("claude-fable-5-2", "medium"))
+        self.assertEqual(models.claude_model_for("implement"),
+                         ("claude-opus-5-5", "medium"))
+        self.assertEqual(models.claude_model_for("implement", None),
+                         ("claude-opus-5-5", "medium"))
+
+    def test_reviewers_and_every_other_role_share_the_default_model(self):
+        for role in ("reviewer-taste", "reviewer-correctness",
+                     "reviewer-design", "librarian", "summarize",
+                     "reflector", "anything-else"):
+            with self.subTest(role=role):
+                self.assertEqual(models.claude_model_for(role),
+                                 models.CLAUDE_DEFAULT)
+
+    def test_an_unknown_tier_fails_naming_the_three(self):
+        with self.assertRaises(ValueError) as caught:
+            models.claude_model_for("implement", "bulk")
+        for tier in ("rote", "typical", "open-ended"):
+            self.assertIn(tier, str(caught.exception))
+
+    def test_claude_ids_are_never_opencode_models(self):
+        # The pin rule is about opencode; Claude ids must not look like
+        # another opencode model the pin gate would (or should) refuse.
+        ids = {model for model, _ in models.CLAUDE_TIERS.values()}
+        ids.add(models.CLAUDE_DEFAULT[0])
+        self.assertNotIn(models.OPENCODE_MODEL, ids)
+        for model in ids:
+            self.assertTrue(model.startswith("claude-"), model)
+            self.assertNotIn("/", model)
 
 
 if __name__ == "__main__":

@@ -23,6 +23,9 @@ TMP="$(cd "$TMP" && pwd -P)"
 trap 'rm -rf "$TMP"' EXIT
 export HOME="$TMP/home"
 mkdir -p "$HOME" || { echo "FAIL setup: cannot make fake HOME"; exit 1; }
+# Session cases drive the finder as a user session; an inherited agent-run
+# marker would silence every one (the agent-run case sets it per invocation).
+unset HARNESS_AGENT_RUN
 
 FAILS=0
 pass() { printf 'ok %s\n' "$1"; }
@@ -53,8 +56,8 @@ cp -R "$REPO/template" "$CHECKOUT/template" || { echo "FAIL setup: copy template
 # silent on stderr like a dispatched copy must.
 cat > "$CHECKOUT/template/scripts/brief.sh" <<'STUB' || { echo "FAIL setup: stub brief"; exit 1; }
 #!/bin/bash
-# Mini-brief for finder probes: no bd, no ledger, just the contract in, the
-# note on the end, and the same JSON shape with --hook.
+# Mini-brief for finder probes: no bd, no ledger, just the brief first, the
+# contract after it, the note on the end, and the same JSON shape with --hook.
 hook=0
 prepend=""
 append=""
@@ -76,15 +79,10 @@ while [ $# -gt 0 ]; do
     *) break ;;
   esac
 done
-text=""
+text="ROOT-BRIEF ${HARNESS_PROJECT}"
 if [ -n "$prepend" ] && [ -f "$prepend" ]; then
-  text="$(cat "$prepend")"
-fi
-if [ -n "$text" ]; then
   text="$text
-ROOT-BRIEF ${HARNESS_PROJECT}"
-else
-  text="ROOT-BRIEF ${HARNESS_PROJECT}"
+$(cat "$prepend")"
 fi
 if [ -n "$append" ] && [ -f "$append" ]; then
   text="$text
@@ -450,17 +448,17 @@ case_relative_home() {
 case_session_contract() {
   newproj p12 || { echo "FAIL setup: p12"; exit 1; }
   if ! HARNESS_HOME="$CHECKOUT" HARNESS_URL="$URL" "$PROJ/scripts/harness" session >"$TMP/got" 2>"$TMP/err"; then
-    failcase "session prints contract then brief" "non-zero exit"
+    failcase "session prints brief then contract" "non-zero exit"
     return
   fi
   if ! grep -q "Working on this project" "$TMP/got" || ! grep -q "ROOT-BRIEF" "$TMP/got" || ! grep -qF "$PROJ" "$TMP/got"; then
-    failcase "session prints contract then brief" "contract or brief text missing"
+    failcase "session prints brief then contract" "contract or brief text missing"
     return
   fi
-  if awk '/Working on this project/{c=NR} /ROOT-BRIEF/{if(!b)b=NR} END{exit !(c && b && c<b)}' "$TMP/got"; then
-    pass "session prints contract then brief"
+  if awk '/Working on this project/{c=NR} /ROOT-BRIEF/{if(!b)b=NR} END{exit !(c && b && b<c)}' "$TMP/got"; then
+    pass "session prints brief then contract"
   else
-    failcase "session prints contract then brief" "contract does not come before the brief"
+    failcase "session prints brief then contract" "brief does not come before the contract"
   fi
 }
 
@@ -818,6 +816,41 @@ case_shim_execs_harness() {
   fi
 }
 
+case_agent_run_quiet() {
+  newproj p29 || { echo "FAIL setup: p29"; exit 1; }
+  rc=0
+  HARNESS_AGENT_RUN=1 HARNESS_HOME="$CHECKOUT" HARNESS_URL="$URL" "$PROJ/scripts/harness" session >"$TMP/got" 2>"$TMP/err" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    failcase "agent run gets no session text and no links" "plain session exited $rc"
+    return
+  fi
+  if [ -s "$TMP/got" ] || [ -s "$TMP/err" ]; then
+    failcase "agent run gets no session text and no links" "plain session printed something"
+    return
+  fi
+  if [ -e "$PROJ/.claude/skills" ] || [ -e "$PROJ/.harness-contract.md" ] || [ -L "$PROJ/.harness-contract.md" ]; then
+    failcase "agent run gets no session text and no links" "plain session wrote links"
+    return
+  fi
+  rc=0
+  HARNESS_AGENT_RUN=1 HARNESS_HOME="$CHECKOUT" HARNESS_URL="$URL" "$PROJ/scripts/harness" session --hook >"$TMP/got" 2>"$TMP/err" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    failcase "agent run gets no session text and no links" "hooked session exited $rc"
+    return
+  fi
+  if ! python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); assert d["hookSpecificOutput"]["hookEventName"] == "SessionStart"; assert d["hookSpecificOutput"]["additionalContext"] == "", repr(d["hookSpecificOutput"]["additionalContext"])' "$TMP/got"; then
+    failcase "agent run gets no session text and no links" "hooked session JSON is not valid SessionStart with empty context"
+    return
+  fi
+  if [ -e "$PROJ/.claude/skills" ] || [ -e "$PROJ/.harness-contract.md" ] || [ -L "$PROJ/.harness-contract.md" ]; then
+    failcase "agent run gets no session text and no links" "hooked session wrote links"
+  elif [ -s "$TMP/err" ]; then
+    failcase "agent run gets no session text and no links" "hooked session noisy on stderr"
+  else
+    pass "agent run gets no session text and no links"
+  fi
+}
+
 # --- run all cases in order ---
 case_harness_home_wins
 case_home_no_clone
@@ -848,6 +881,7 @@ case_link_no_stacks
 case_starter_self
 case_handover_shared
 case_shim_execs_harness
+case_agent_run_quiet
 
 if [ "$FAILS" -eq 0 ]; then
   exit 0

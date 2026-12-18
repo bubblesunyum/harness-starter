@@ -12,14 +12,15 @@
 #   scripts/harness brief --hook   # wrapped as Claude Code SessionStart JSON
 #   scripts/harness brief --mark-consolidated   # reset the consolidation marker
 #   scripts/harness brief --hook --prepend <file> [--append <file>]
-#                           # contract first, brief, skill note last — one JSON
+#                           # brief first, contract, skill note last — one JSON
 set -euo pipefail
 
-# --prepend/--append exist for `scripts/harness session`, which prints the shared
-# contract before the brief (and a fresh-link skill note after) as one
-# SessionStart object. The JSON wrapper stays here so its python-missing
-# fallback has a single home; without these flags the script behaves exactly
-# as before.
+# --prepend/--append exist for `scripts/harness session`, which prints the
+# brief first, then the shared contract, then a fresh-link skill note, as one
+# SessionStart object — the brief is the live state, so it goes where a
+# preview cut can't lose it. The JSON wrapper stays here so its
+# python-missing fallback has a single home; without these flags the script
+# behaves exactly as before.
 hook=0
 mark=0
 prepend=""
@@ -59,6 +60,16 @@ cd "$ROOT"
 # deliberate exception is the seat's identity below it — ~120 tokens, once per
 # session, for the file whose header promises exactly that.
 READY_SHOWN=4
+
+# Startup budget, in characters of assembled text (not escaped-JSON bytes):
+# Claude Code cuts additionalContext past ~10,000 chars to a preview, so the
+# tail of a SessionStart object is what gets lost — and brief-first ordering
+# alone doesn't help if the whole thing is over. 9,500 leaves margin for the
+# JSON wrapper. The assembly at the bottom measures itself against this and,
+# over budget, drops the lowest-priority part first (skill note, then the
+# contract to a one-line pointer) with a note saying what went — never
+# silently, and never the brief or a loud failure line.
+STARTUP_BUDGET=9500
 
 # --- Consolidation cadence: brief.sh is a contract file, never installed
 # into a project, so per-project tuning lives in the six numbers below,
@@ -821,52 +832,104 @@ if [ "$mark" = "1" ]; then
   exit "$?"
 fi
 text="$( { preflight; brief; } || true)"
-# One --prepend/--append file grafted onto the brief text: before it for the
-# contract, after it for the skill note. A named file that is missing warns on
-# stderr and is skipped — `h session` builds these paths from another
-# checkout's layout, and silence there would read as a step that never ran.
-graft() {
-  local side="$1"
-  local file="$2"
-  local part
+# --prepend is the contract, --append the fresh-link skill note. A named file
+# that is missing warns on stderr and is skipped — `h session` builds these
+# paths from another checkout's layout, and silence there would read as a
+# step that never ran. Unreadable (or vanished in the TOCTOU window) is like
+# missing, but loud: a failing cat under set -e would kill the hook with no
+# JSON at all, and a hook must emit valid JSON whatever failed upstream.
+part_from_file() {
+  local file="$1"
   if [ ! -f "$file" ]; then
     printf 'brief.sh: %s not found — skipped\n' "$file" >&2
     return 0
   fi
-  if ! part="$(cat "$file" 2>/dev/null)"; then
-    # Unreadable (or vanished in the TOCTOU window) like missing, but loud:
-    # a failing cat under set -e would kill the hook with no JSON at all.
+  if ! cat "$file" 2>/dev/null; then
     printf 'brief.sh: %s unreadable — skipped\n' "$file" >&2
     return 0
   fi
-  if [ -z "$text" ]; then
-    text="$part"
-  elif [ "$side" = "before" ]; then
-    text="$part
-$text"
-  else
-    text="$text
-$part"
-  fi
 }
-# The contract goes first, the skill note last; either file missing means
-# that half is skipped rather than the whole brief failing.
-if [ -n "$prepend" ]; then graft before "$prepend"; fi
-if [ -n "$append" ]; then graft after "$append"; fi
+loud_part=""
+contract_part=""
+note_part=""
+if [ -n "$prepend" ]; then
+  contract_part="$(part_from_file "$prepend")" || contract_part=""
+fi
+if [ -n "$append" ]; then
+  note_part="$(part_from_file "$append")" || note_part=""
+fi
+# A loud failure line is state, not contract: `h session` passes a missing or
+# unreadable AGENTS.md through --prepend as one such line, and it goes first
+# — ahead of the brief — so a broken checkout is the first thing seen.
+case "$contract_part" in
+  '✗ harness:'*)
+    loud_part="$contract_part"
+    contract_part=""
+    ;;
+esac
 # Another session's unclosed journal, in at most one line: the check lives in
 # the journal lib so probes exercise the same path the brief prints. Silent
 # is the common case, which is what keeps the brief in budget.
-orphan_line="$(journal_orphan)"
+brief_part="$text"
+orphan_line="$(journal_orphan)" || orphan_line=""
 if [ -n "$orphan_line" ]; then
-  text="$text
+  if [ -n "$brief_part" ]; then
+    brief_part="$brief_part
 $orphan_line"
+  else
+    brief_part="$orphan_line"
+  fi
 fi
 # At most one consolidation-due line, appended after the orphan line so the
-# brief stays in budget: silence is the common case, one line the most.
-due_line="$(consolidation_due "$text")"
+# brief stays in budget: silence is the common case, one line the most. It
+# reads its trap count out of the brief part, which is where that line lives.
+due_line="$(consolidation_due "$brief_part")" || due_line=""
 if [ -n "$due_line" ]; then
-  text="$text
+  if [ -n "$brief_part" ]; then
+    brief_part="$brief_part
 $due_line"
+  else
+    brief_part="$due_line"
+  fi
+fi
+# Assemble in priority order — loud failure lines, brief, contract, skill
+# note — and measure the assembled text (characters, not escaped-JSON bytes)
+# against STARTUP_BUDGET. Over budget, drop the lowest-priority part first
+# and say so in a note where that part would have been: the skill note goes
+# entirely; the contract is cut to a one-line pointer, naming the real file
+# ($HARNESS/AGENTS.md — --prepend carries a temp copy) rather than silently
+# nothing. The brief and the loud lines are never dropped.
+dropped_note=""
+assemble() {
+  local out="" part
+  for part in "$loud_part" "$brief_part" "$contract_part" "$note_part" "$dropped_note"; do
+    [ -n "$part" ] || continue
+    if [ -n "$out" ]; then
+      out="$out
+$part"
+    else
+      out="$part"
+    fi
+  done
+  printf '%s' "$out"
+}
+char_count() {
+  local n
+  n="$(printf '%s' "$1" | wc -m | tr -d ' ')" || n=""
+  case "$n" in
+    ''|*[!0-9]*) n=${#1} ;;
+  esac
+  printf '%s' "$n"
+}
+text="$(assemble)"
+if [ "$(char_count "$text")" -gt "$STARTUP_BUDGET" ] && [ -n "$note_part" ]; then
+  dropped_note="note: startup text was over ${STARTUP_BUDGET} chars, so the skill note was dropped — read the SKILL.md files under .claude/skills/ directly this session"
+  note_part=""
+  text="$(assemble)"
+fi
+if [ "$(char_count "$text")" -gt "$STARTUP_BUDGET" ] && [ -n "$contract_part" ]; then
+  contract_part="note: startup text was over ${STARTUP_BUDGET} chars, so the contract was cut to a pointer — read $HARNESS/AGENTS.md for the full contract"
+  text="$(assemble)"
 fi
 [ -z "$text" ] && exit 0
 

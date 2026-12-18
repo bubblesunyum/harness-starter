@@ -334,18 +334,33 @@ rounds spawned ~15 sessions on them and exhausted the provider's limit. The
 rule had been prose. Now there is nothing to choose, and every path that could
 choose is checked.
 
+Tiers exist only on the claude backend, and for the same runaway read from
+the other machine. On opencode the pin above is the fix, so it stays: tiers
+change nothing there, for implementers or reviewers. A machine with only the
+claude CLI has no pin to fall back on and pays per model, so there the job
+picks a size — `CLAUDE_TIERS` for `implement --tier` (`rote` / `typical` /
+`open-ended`), `CLAUDE_DEFAULT` (`claude-opus-5-5` medium) for reviewers and
+every other role. Detection therefore prefers an installed opencode: a
+set-but-broken `OPENCODE_BIN` must fail loudly where the operator can see it,
+never silently switch this machine's work onto paid Claude models.
+`HARNESS_AGENT_BACKEND` is the explicit override; with neither backend
+installed, the failure is loud either way.
+
 Two paths to a model: the `.claude/agents/` frontmatter names Claude Code's
 reviewers; the pin names everything opencode runs. Codex inherits the host's.
 
-**`scripts/harness agent` is how every tool except opencode reaches opencode.**
+**`scripts/harness agent` is how every tool except opencode reaches a
+backend.**
 
-It runs one role through `opencode run` — so Claude Code can put its
-reviewers, and orchestrated implementation, on another provider's bill without
-the packet ever entering its own context. Inside opencode itself, reviewers
-always run as native subagents on the pinned model — no reviewer is
-ever routed through `agent.py` from an opencode session. (Orchestrated
-implementation runs through `agent.py` from any tool.) Three behaviours of
-`opencode run` shaped it, all found by running it:
+On the opencode backend it runs one role through `opencode run` — so Claude
+Code can put its reviewers, and orchestrated implementation, on another
+provider's bill without the packet ever entering its own context. Off
+opencode it runs the same roles through the claude CLI on their tier or
+default model. Inside opencode itself, reviewers always run as native
+subagents on the pinned model — no reviewer is ever routed through
+`agent.py` from an opencode session. (Orchestrated implementation runs
+through `agent.py` from any tool.) Three behaviours of `opencode run`
+shaped the opencode backend, all found by running it:
 
 - `--agent` given a `mode: subagent` agent prints a warning and falls back to
   the default agent, so the reviewer runs without its prompt. The script
@@ -436,8 +451,9 @@ under `.tmp/reflect-*.md`, logs one `kind=reflect-deferred` row to
 `harness/learning.jsonl`, and prints the path, and the next session runs the
 reflector and keeps — `--reflect-now` to run the full reflect at close,
 `--no-reflect` to skip, and a clean tree with an empty journal skips itself
-out loud. The reflector runs through `scripts/harness agent` on the pinned
-model, natively inside opencode, and a failed run warns and never blocks the
+out loud. The reflector runs through `scripts/harness agent` (the pinned
+model on opencode, `CLAUDE_DEFAULT` on the claude backend), natively inside
+opencode, and a failed run warns and never blocks the
 close — an unrecorded lesson is cheaper than an unrecorded session. Zero
 candidates is the normal outcome; a pass that always finds three things
 teaches the session to ignore it, the same way a reviewer that always finds
@@ -460,7 +476,8 @@ grows. The librarian runs one consolidation pass — no second sweep.
 `scripts/harness brief` prints at most one
 `consolidation due: ...` line when the pass is due and nothing otherwise, and
 it never runs the pass itself; the calling session runs the librarian through
-`scripts/harness agent` on the pinned model (natively inside opencode),
+`scripts/harness agent` on the backend's default model — the pinned model on
+opencode, `CLAUDE_DEFAULT` on the claude backend (natively inside opencode),
 applies what it keeps, and resets the marker with
 `scripts/harness brief --mark-consolidated`, which writes the current UTC time
 plus the trap count into `harness/.last-consolidation`.
@@ -552,7 +569,8 @@ agent must do from a bare worktree), `base` (the git ref the worktree starts
 at) and `check.sh` (exit 0 when the worktree proves the behaviour).
 `scripts/eval.sh` makes a throwaway worktree at base, overlays the candidate
 knowledge layer, runs the agent headless through `scripts/agent.py` on the
-pinned model, and runs the check — one run per case, one retry on failure,
+backend's default model (the pinned model on opencode), and runs the check —
+one run per case, one retry on failure,
 one line per case, no worktree left behind. The overlay mirrors deletions
 too, so a removed skill is absent from the worktree instead of lingering
 from base. Rows append to

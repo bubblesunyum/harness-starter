@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Exercise scripts/agent.py against a fake opencode on PATH.
+"""Exercise scripts/agent.py against a fake opencode (and a fake claude CLI
+for the claude backend) on PATH.
 
     python3 scripts/test-agent.py
 
-The real opencode costs a provider call per run and answers differently every
-time; what's under test here is the plumbing around it — which agent and model
-it asks for, how it reads the event stream, and when it refuses.
+The real CLIs cost a provider call per run and answer differently every
+time; what's under test here is the plumbing around them — which agent and
+model it asks for, how it reads the event stream, and when it refuses.
 """
 
 import json
@@ -19,6 +20,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
@@ -88,6 +90,54 @@ time.sleep(float(os.environ.get("FAKE_SLEEP", "0")))
 sys.exit(int(os.environ.get("FAKE_EXIT", "0")))
 """
 
+# Replays a stream-json reply on stdout for `run`, records argv and stdin.
+# FAKE_CLAUDE_UNAVAILABLE="structured"|"bracket" refuses an explicit --model
+# in the shapes the real CLI sends (the fallback case); FAKE_CLAUDE_EVENTS=""
+# means no output at all.
+FAKE_CLAUDE = """#!/usr/bin/env python3
+import json, os, sys
+prompt = sys.stdin.read()
+log = os.environ["FAKE_CLAUDE_LOG"]
+with open(log, "a") as f:
+    f.write(json.dumps({"argv": sys.argv[1:], "stdin": prompt,
+                        "cwd": os.getcwd(),
+                        "pwd_env": os.environ.get("PWD")}) + "\\n")
+if os.environ.get("FAKE_CLAUDE_UNAVAILABLE") and "--model" in sys.argv:
+    shape = os.environ["FAKE_CLAUDE_UNAVAILABLE"]
+    session = os.environ.get("FAKE_CLAUDE_SESSION", "claude-ses-1")
+    if shape == "bracket":
+        text = "[claude-code:unrecognized_model] The requested model is not recognized."
+    else:
+        text = ("There's an issue with the selected model (bogus-model). "
+                "It may not exist or you may not have access to it.")
+    event = {"type": "assistant", "session_id": session,
+             "message": {"content": [{"type": "text", "text": text}]}}
+    if shape == "structured":
+        event["error"] = "model_not_found"
+    events = "".join([
+        json.dumps(event) + "\\n",
+        json.dumps({"type": "result", "subtype": "error",
+                    "session_id": session, "is_error": True,
+                    "result": text}) + "\\n"])
+    sys.stdout.write(events)
+    sys.exit(1)
+sys.stderr.write(os.environ.get("FAKE_CLAUDE_STDERR", ""))
+events = os.environ.get("FAKE_CLAUDE_EVENTS")
+if events is None:
+    session = os.environ.get("FAKE_CLAUDE_SESSION", "claude-ses-1")
+    text = os.environ.get("FAKE_CLAUDE_TEXT", "claude ok")
+    events = "".join([
+        json.dumps({"type": "system", "subtype": "init",
+                    "session_id": session}) + "\\n",
+        json.dumps({"type": "assistant", "session_id": session,
+                    "message": {"content": [
+                        {"type": "text", "text": text}]}}) + "\\n",
+        json.dumps({"type": "result", "subtype": "success",
+                    "session_id": session, "result": text}) + "\\n"])
+sys.stdout.write(events)
+sys.exit(int(os.environ.get("FAKE_CLAUDE_EXIT", "0")))
+"""
+
 
 def text_event(text, session="ses_fake"):
     return json.dumps({"type": "text", "sessionID": session,
@@ -133,6 +183,15 @@ class AgentTests(unittest.TestCase):
         home.mkdir()
         self.env["HOME"] = str(home)
         self.env.pop("OPENCODE_BIN", None)
+        # An ambient override would switch every run to the other backend
+        # (and an ambient OPENCODE_BIN, above, to this Mac's real opencode).
+        self.env.pop("HARNESS_AGENT_BACKEND", None)
+        # Eval mode is set per test, never inherited from the caller.
+        self.env.pop("HARNESS_IN_EVAL", None)
+        # The copies under test must resolve ROOT to the temp root, not to
+        # whatever checkout dispatched this test session.
+        self.env.pop("HARNESS_PROJECT", None)
+        self.env.pop("HARNESS_ROOT", None)
 
     def agent(self, *args, **fake):
         env = dict(self.env, **{f"FAKE_{k.upper()}": v for k, v in fake.items()})
@@ -143,6 +202,38 @@ class AgentTests(unittest.TestCase):
         if not self.log.exists():
             return []
         return [json.loads(l) for l in self.log.read_text().splitlines()]
+
+    def claude_agent(self, *args, agents=True, **fake):
+        # The claude backend reads .claude/agents/<role>.md via --agent and
+        # the claude CLI off PATH; both fakes live beside the opencode fake.
+        # The backend is forced, and OPENCODE_BIN popped (ambient settings
+        # on this Mac must never leak in — see setUp). agents=False leaves
+        # the agent files alone, for the missing-agent refusal test.
+        if agents:
+            directory = self.root / ".claude" / "agents"
+            directory.mkdir(parents=True, exist_ok=True)
+            for role in ("reviewer-taste", "reviewer-correctness",
+                         "reviewer-design", "librarian", "reflector",
+                         "summarize"):
+                path = directory / f"{role}.md"
+                if not path.exists():
+                    path.write_text("---\nname: x\n---\n")
+        fake_claude = self.root / "bin" / "claude"
+        if not fake_claude.exists():
+            fake_claude.write_text(FAKE_CLAUDE)
+            fake_claude.chmod(0o755)
+        env = dict(self.env, HARNESS_AGENT_BACKEND="claude",
+                   FAKE_CLAUDE_LOG=str(self.root / "claude-calls.jsonl"))
+        env.pop("OPENCODE_BIN", None)
+        env.update({f"FAKE_CLAUDE_{k.upper()}": v for k, v in fake.items()})
+        return subprocess.run([sys.executable, str(self.root / "scripts/agent.py"), *args],
+                              capture_output=True, text=True, env=env)
+
+    def claude_calls(self):
+        log = self.root / "claude-calls.jsonl"
+        if not log.exists():
+            return []
+        return [json.loads(l) for l in log.read_text().splitlines()]
 
     def _wait_for_line(self, lines, needle, timeout):
         """Block until a collected stderr line holds needle. Heartbeats prove
@@ -227,15 +318,124 @@ class AgentTests(unittest.TestCase):
             self.assertEqual(bash[pattern], "deny", pattern)
         prompt = call["argv"][-1]
         self.assertNotIn("Run scripts/harness verify before you finish", prompt)
+        self.assertNotIn("Run only the checks the brief names", prompt)
+        self.assertIn("Do not run scripts/harness verify, eval or agent", prompt)
         self.assertIn("this run is an eval", prompt)
 
-    def test_outside_an_eval_the_worker_keeps_the_gate(self):
+    def test_outside_an_eval_the_worker_runs_only_the_named_checks(self):
         self.env.pop("HARNESS_IN_EVAL", None)
         self.agent("implement", "go do it", events=text_event("ok"))
         call = self.calls()[-1]
         permission = json.loads(call["config"])["agent"]["build"]["permission"]
         self.assertNotIn("bash", permission)
-        self.assertIn("Run scripts/harness verify before you finish", call["argv"][-1])
+        prompt = call["argv"][-1]
+        self.assertIn("Run only the checks the brief names", prompt)
+        self.assertIn("never scripts/harness verify", prompt)
+        self.assertIn("the caller runs the gate once on the finished tree", prompt)
+        self.assertNotIn("Run scripts/harness verify before you finish", prompt)
+        self.assertIn("what each named check printed", prompt)
+        self.assertNotIn("what the verify run said", prompt)
+
+    def test_a_bad_backend_override_is_refused_before_spawning(self):
+        # A backend override naming neither backend fails before spawning.
+        bad = dict(self.env, HARNESS_AGENT_BACKEND="codex")
+        out = subprocess.run([sys.executable, str(self.root / "scripts/agent.py"),
+                              "reviewer-taste", "go"],
+                             capture_output=True, text=True, env=bad)
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("HARNESS_AGENT_BACKEND='codex'", out.stderr)
+        self.assertIn("'opencode'", out.stderr)
+        self.assertIn("'claude'", out.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_the_normal_contract_never_tells_the_worker_to_run_verify(self):
+        import agent
+        with mock.patch.dict(os.environ, {"HARNESS_IN_EVAL": ""}):
+            contract = agent.implement_contract()
+        self.assertIn("Run only the checks the brief names", contract)
+        self.assertIn("never scripts/harness verify", contract)
+        self.assertNotIn("Run scripts/harness verify before you finish", contract)
+        self.assertIn("what each named check printed", contract)
+        self.assertNotIn("what the verify run said", contract)
+
+    def test_the_eval_contract_carries_the_eval_line_instead(self):
+        import agent
+        with mock.patch.dict(os.environ, {"HARNESS_IN_EVAL": "1"}):
+            contract = agent.implement_contract()
+        self.assertIn(agent.EVAL_VERIFY_LINE.strip(), contract)
+        self.assertIn("this run is an eval, and they are blocked", contract)
+        self.assertNotIn(agent.NORMAL_VERIFY_LINE.strip(), contract)
+        self.assertNotIn("Run only the checks the brief names", contract)
+
+    def test_a_drifted_contract_fails_the_eval_swap_loudly(self):
+        # A plain str.replace would silently hand an eval worker the normal
+        # contract (gate and all) if the bullet's wording drifts.
+        import agent
+        original = agent.IMPLEMENT_CONTRACT
+        try:
+            agent.IMPLEMENT_CONTRACT = original.replace(
+                "Run only the checks the brief names", "Run whatever you like")
+            with mock.patch.dict(os.environ, {"HARNESS_IN_EVAL": "1"}):
+                with self.assertRaises(AssertionError) as caught:
+                    agent.implement_contract()
+            self.assertIn("Run only the checks the brief names",
+                          str(caught.exception))
+            self.assertIn("NORMAL_VERIFY_LINE", str(caught.exception))
+        finally:
+            agent.IMPLEMENT_CONTRACT = original
+
+    def test_eval_disallowed_tools_output_for_the_current_list(self):
+        # The leading-wildcard branch replaced the literal "harness " check;
+        # the rules for the list actually in force must not move.
+        import agent
+        self.assertEqual(agent._eval_disallowed_tools(), [
+            "Bash(*harness verify:*)", "Bash(*verify.sh*)",
+            "Bash(*harness eval:*)", "Bash(*eval.sh*)",
+            "Bash(*harness agent:*)", "Bash(*agent.py*)"])
+        original = agent.EVAL_FORBIDDEN_COMMANDS
+        try:
+            agent.EVAL_FORBIDDEN_COMMANDS = ("*foo bar*", "foo bar*", "*bare*")
+            self.assertEqual(agent._eval_disallowed_tools(), [
+                "Bash(*foo bar:*)", "Bash(foo bar:*)", "Bash(*bare*)"])
+        finally:
+            agent.EVAL_FORBIDDEN_COMMANDS = original
+
+    def test_structured_model_unavailable_reads_only_error_locations(self):
+        # Tool inputs are content, not signals: a Grep pattern naming the
+        # failure must not read as one, in any event shape.
+        import agent
+        session = "claude-structured"
+        tool_use = json.dumps({
+            "type": "assistant", "session_id": session,
+            "message": {"content": [
+                {"type": "tool_use", "name": "Grep", "id": "toolu_1",
+                 "input": {"pattern": "model_not_found"}}]}}) + "\n"
+        success = json.dumps({
+            "type": "result", "subtype": "success", "is_error": False,
+            "session_id": session, "result": "model_not_found"}) + "\n"
+        self.assertFalse(agent._structured_model_unavailable(tool_use + success))
+        self.assertFalse(agent._structured_model_unavailable(
+            json.dumps({"type": "assistant", "session_id": session,
+                        "message": {"content": [
+                            {"type": "text", "text": "model_not_found"}]}}) + "\n"))
+        # The real shapes still fire: an error field on the event, and an
+        # is_error result naming the failure.
+        self.assertTrue(agent._structured_model_unavailable(
+            json.dumps({"type": "assistant", "session_id": session,
+                        "error": "model_not_found",
+                        "message": {"content": [
+                            {"type": "text", "text": "no such model"}]}}) + "\n"))
+        self.assertTrue(agent._structured_model_unavailable(
+            json.dumps({"type": "result", "subtype": "error", "is_error": True,
+                        "session_id": session,
+                        "result": "[claude-code:unrecognized_model] x"}) + "\n"))
+        self.assertTrue(agent._structured_model_unavailable(
+            json.dumps({"type": "result", "subtype": "error",
+                        "session_id": session,
+                        "result": "model_not_found"}) + "\n"))
+        self.assertTrue(agent._structured_model_unavailable(
+            json.dumps({"type": "error", "session_id": session,
+                        "error": {"code": "unrecognized_model"}}) + "\n"))
 
     def test_existing_config_content_is_merged_not_replaced(self):
         self.env["OPENCODE_CONFIG_CONTENT"] = '{"theme": "x", "agent": {"other": {"mode": "all"}}}'
@@ -283,6 +483,45 @@ class AgentTests(unittest.TestCase):
                 argv = self.calls()[-1]["argv"]
                 self.assertEqual(argv[argv.index("-m") + 1], OPENCODE_MODEL_ARG)
 
+    def test_an_opencode_implement_names_its_tier_but_runs_the_pin(self):
+        for args, tier in ((("implement", "--tier", "rote", "go do it"), "rote"),
+                           (("implement", "--tier=typical", "go do it"), "typical"),
+                           (("implement", "go do it"), "typical")):
+            with self.subTest(args=args):
+                self.log.unlink(missing_ok=True)
+                out = self.agent(*args, events=text_event("done"))
+                self.assertEqual(out.returncode, 0, out.stderr)
+                self.assertIn(f"tier {tier} (opencode runs the pin)", out.stderr)
+                argv = self.calls()[-1]["argv"]
+                self.assertEqual(argv[argv.index("-m") + 1], OPENCODE_MODEL_ARG)
+
+    def test_an_unknown_tier_is_a_usage_error_naming_the_three(self):
+        for args in (("implement", "--tier", "bulk", "go do it"),
+                     ("implement", "--tier=bulk", "go do it"),
+                     ("implement", "--tier")):
+            with self.subTest(args=args):
+                self.log.unlink(missing_ok=True)
+                out = self.agent(*args, events=text_event("done"))
+                self.assertEqual(out.returncode, 2)
+                for tier in ("rote", "typical", "open-ended"):
+                    self.assertIn(tier, out.stderr)
+                self.assertEqual(self.calls(), [])
+
+    def test_tier_on_a_non_implement_role_is_a_usage_error(self):
+        out = self.agent("reviewer-taste", "--tier", "rote", "go do it",
+                         events=text_event("done"))
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("--tier is only for implement", out.stderr)
+        for tier in ("rote", "typical", "open-ended"):
+            self.assertIn(tier, out.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_tier_after_the_message_is_part_of_the_message(self):
+        out = self.agent("implement", "brief --tier rote", events=text_event("done"))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertTrue(self.calls()[-1]["argv"][-1].endswith("brief --tier rote"))
+        self.assertIn("tier typical (opencode runs the pin)", out.stderr)
+
     def test_a_foreign_roster_model_is_refused_before_opencode_runs(self):
         for entry in ({"model": "opencode-go/cheap-bulk", "variant": OPENCODE_VARIANT},
                       {"model": "ollama/qwen3:4b"},
@@ -296,7 +535,8 @@ class AgentTests(unittest.TestCase):
                 self.assertNotIn("run", [c["argv"][0] for c in self.calls()])
 
     def test_a_variant_mismatch_is_refused_before_opencode_runs(self):
-        for variant in ("low", "max", None):
+        # "max" is the pin now (har-f05h), so it must not pose as a mismatch.
+        for variant in ("low", "xhigh", None):
             with self.subTest(variant=variant):
                 self.log.unlink(missing_ok=True)
                 entry = {"model": OPENCODE_MODEL}
@@ -688,6 +928,248 @@ class AgentTests(unittest.TestCase):
         self.assertTrue(any("1 file, +1/-0 since start" in line for line in lines), err)
         self.assertGreaterEqual(sum("running:" in line for line in lines), 2, err)
         self.assertTrue(any("sleep" in line for line in lines), err)
+
+    def test_claude_implement_tiers_pick_the_model_and_carry_the_contract(self):
+        for tier, model in (("rote", "claude-sonnet-5-5"),
+                            ("typical", "claude-opus-5-5"),
+                            ("open-ended", "claude-fable-5-2"),
+                            (None, "claude-opus-5-5")):
+            with self.subTest(tier=tier):
+                log = self.root / "claude-calls.jsonl"
+                if log.exists():
+                    log.unlink()
+                shown = tier or "typical"
+                args = ["implement"]
+                if tier:
+                    args += ["--tier", tier]
+                args.append("do the thing")
+                out = self.claude_agent(*args, text="claude done",
+                                        session=f"claude-{shown}")
+                self.assertEqual(out.returncode, 0, out.stderr)
+                self.assertEqual(out.stdout.strip(), "claude done")
+                call = self.claude_calls()[-1]
+                argv = call["argv"]
+                self.assertEqual(argv[:5], ["-p", "--output-format",
+                                            "stream-json", "--verbose",
+                                            "--model"])
+                self.assertEqual(argv[argv.index("--model") + 1], model)
+                self.assertEqual(argv[argv.index("--effort") + 1], "medium")
+                self.assertEqual(argv[argv.index("--permission-mode") + 1],
+                                 "acceptEdits")
+                self.assertEqual(argv[argv.index("--allowedTools") + 1],
+                                 "Bash Edit Write Read Grep Glob")
+                self.assertNotIn("--agent", argv)
+                self.assertNotIn("--disallowedTools", argv)
+                # The contract rides --append-system-prompt; the brief is the
+                # message, verbatim, on stdin — never prefixed.
+                contract = argv[argv.index("--append-system-prompt") + 1]
+                self.assertTrue(contract.startswith("You are a delegated implementer"))
+                self.assertIn("Run only the checks the brief names", contract)
+                self.assertEqual(call["stdin"], "do the thing")
+                self.assertIn(f"tier {shown} on {model} (medium) via claude",
+                              out.stderr)
+                self.assertIn(f"session claude-{shown}", out.stderr)
+                self.assertIn("round 1 of 3", out.stderr)
+                # The opencode fake was never asked for anything.
+                self.assertEqual(self.calls(), [])
+
+    def test_claude_reviewers_run_their_agent_on_the_review_model(self):
+        for role in ("reviewer-taste", "reviewer-correctness",
+                     "reviewer-design", "librarian", "reflector"):
+            with self.subTest(role=role):
+                log = self.root / "claude-calls.jsonl"
+                if log.exists():
+                    log.unlink()
+                out = self.claude_agent(role, "review it", text="findings",
+                                        session=f"claude-{role}")
+                self.assertEqual(out.returncode, 0, out.stderr)
+                self.assertEqual(out.stdout.strip(), "findings")
+                argv = self.claude_calls()[-1]["argv"]
+                self.assertEqual(argv[argv.index("--agent") + 1], role)
+                self.assertEqual(argv[argv.index("--model") + 1],
+                                 "claude-opus-5-5")
+                self.assertEqual(argv[argv.index("--effort") + 1], "medium")
+                self.assertEqual(argv[argv.index("--permission-mode") + 1],
+                                 "default")
+                self.assertEqual(argv[argv.index("--allowedTools") + 1],
+                                 "Read Grep Glob Bash")
+                self.assertEqual(self.claude_calls()[-1]["stdin"], "review it")
+                self.assertIn("on claude-opus-5-5 (medium) via claude", out.stderr)
+                self.assertNotIn("tier ", out.stderr)
+                # reviewer-design takes images on claude: no opencode
+                # image-catalog check ran (the fake opencode's log is empty).
+                self.assertEqual(self.calls(), [])
+
+    def test_a_claude_role_without_an_agent_file_is_refused(self):
+        # The warmup run creates the agent files; deleting one must then refuse.
+        self.claude_agent("reviewer-taste", "warm up", session="warmup")
+        (self.root / ".claude/agents/reviewer-taste.md").unlink()
+        out = self.claude_agent("reviewer-taste", "review it", agents=False,
+                                session="claude-refused")
+        self.assertEqual(out.returncode, 1)
+        self.assertIn(".claude/agents/reviewer-taste.md", out.stderr)
+        self.assertNotIn("Traceback", out.stderr)
+
+    def test_unknown_claude_roles_fail_instead_of_running_plain(self):
+        # Only summarize may run without an agent file: a bare `reviewer`, a
+        # misspelled `reviewr-taste`, and even `summarise` (not summarize)
+        # have no file and must refuse before anything is spawned, rather
+        # than silently running as a plain prompt.
+        for role in ("reviewer", "summarise", "reviewr-taste"):
+            with self.subTest(role=role):
+                out = self.claude_agent(role, "do it", agents=False,
+                                        session=f"claude-{role}")
+                self.assertEqual(out.returncode, 1, out.stderr)
+                self.assertIn(f".claude/agents/{role}.md", out.stderr)
+                self.assertNotIn("Traceback", out.stderr)
+                self.assertEqual(self.claude_calls(), [])
+
+    def test_a_claude_role_without_an_agent_file_runs_plain(self):
+        # summarize has no brief of its own to lose: with no agent file it
+        # runs as a plain read-only prompt instead of refusing (reviewers,
+        # librarian and reflector above still refuse).
+        self.claude_agent("reviewer-taste", "warm up", session="warmup-plain")
+        (self.root / ".claude/agents/summarize.md").unlink()
+        log = self.root / "claude-calls.jsonl"
+        log.unlink()
+        out = self.claude_agent("summarize", "summarize it", agents=False,
+                                text="summary", session="claude-summarize")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(out.stdout.strip(), "summary")
+        argv = self.claude_calls()[-1]["argv"]
+        self.assertNotIn("--agent", argv)
+        self.assertEqual(argv[argv.index("--permission-mode") + 1], "default")
+        self.assertEqual(argv[argv.index("--allowedTools") + 1],
+                         "Read Grep Glob Bash")
+        self.assertEqual(argv[argv.index("--model") + 1], "claude-opus-5-5")
+        self.assertEqual(self.claude_calls()[-1]["stdin"], "summarize it")
+
+    def test_claude_session_resumes_and_the_round_cap_uses_round_files(self):
+        session = "claude-resume-1"
+        out = self.claude_agent("implement", "first", text="one", session=session)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("round 1 of 3", out.stderr)
+        rounds = self.root / ".tmp/agent-runs" / f"claude-session-{session}.json"
+        self.assertTrue(rounds.exists(), "no claude round counter recorded")
+        self.assertEqual(json.loads(rounds.read_text())["rounds"], 1)
+
+        out = self.claude_agent("implement", "--session", session,
+                                "--tier=rote", "second", text="two",
+                                session=session)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("round 2 of 3", out.stderr)
+        argv = self.claude_calls()[-1]["argv"]
+        self.assertEqual(argv[argv.index("--resume") + 1], session)
+        self.assertEqual(argv[argv.index("--model") + 1], "claude-sonnet-5-5")
+        self.assertEqual(self.claude_calls()[-1]["stdin"], "second")
+
+        out = self.claude_agent("implement", "--session", session, "third",
+                                text="three", session=session)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("round 3 of 3", out.stderr)
+        calls = len(self.claude_calls())
+
+        out = self.claude_agent("implement", "--session", session, "fourth",
+                                text="four", session=session)
+        self.assertEqual(out.returncode, 3)
+        self.assertIn("Stop revising", out.stderr)
+        self.assertEqual(len(self.claude_calls()), calls)
+
+        # `ps` must see round counters are not live runs, and must not
+        # prune them as dead ones (that would reset the cap above).
+        out = self.agent("ps")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("no live runs", out.stderr)
+        self.assertTrue(rounds.exists())
+
+    def test_claude_model_unavailable_falls_back_once_to_the_default(self):
+        # One subTest per shape the real CLI (2.1.325) sends for a bogus
+        # --model; both arrive as assistant text, so neither may be missed
+        # for having produced output.
+        for shape in ("structured", "bracket"):
+            with self.subTest(shape=shape):
+                log = self.root / "claude-calls.jsonl"
+                if log.exists():
+                    log.unlink()
+                out = self.claude_agent("implement", "--tier", "open-ended",
+                                        "do it", text="fallback ok",
+                                        session="claude-fallback",
+                                        unavailable=shape)
+                self.assertEqual(out.returncode, 0, out.stderr)
+                self.assertEqual(out.stdout.strip(), "fallback ok")
+                self.assertIn("agent.py: claude-fable-5-2 unavailable — "
+                              "fell back to the default model", out.stderr)
+                self.assertIn("fell back from claude-fable-5-2", out.stderr)
+                calls = self.claude_calls()
+                self.assertEqual(len(calls), 2)
+                self.assertEqual(
+                    calls[0]["argv"][calls[0]["argv"].index("--model") + 1],
+                    "claude-fable-5-2")
+                self.assertNotIn("--model", calls[1]["argv"])
+                self.assertEqual(
+                    calls[1]["argv"][calls[1]["argv"].index("--effort") + 1],
+                    "medium")
+                self.assertEqual(calls[1]["stdin"], "do it")
+                self.assertIn("round 1 of 3", out.stderr)
+
+    def test_a_successful_claude_run_grepping_for_the_error_name_does_not_fall_back(self):
+        # A tool_use input is content, not an error signal: a successful run
+        # whose Grep pattern is "model_not_found" keeps its reply and is not
+        # re-run on the default model.
+        session = "claude-grep-pattern"
+        events = "".join([
+            json.dumps({"type": "system", "subtype": "init",
+                        "session_id": session}) + "\n",
+            json.dumps({"type": "assistant", "session_id": session,
+                        "message": {"content": [
+                            {"type": "tool_use", "name": "Grep", "id": "toolu_1",
+                             "input": {"pattern": "model_not_found"}},
+                            {"type": "text", "text": "grep complete"}]}}) + "\n",
+            json.dumps({"type": "result", "subtype": "success", "is_error": False,
+                        "session_id": session, "result": "grep complete"}) + "\n"])
+        out = self.claude_agent("reviewer-taste", "review it", events=events)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(out.stdout.strip(), "grep complete")
+        self.assertNotIn("fell back", out.stderr)
+        self.assertEqual(len(self.claude_calls()), 1)
+        argv = self.claude_calls()[0]["argv"]
+        self.assertEqual(argv[argv.index("--model") + 1], "claude-opus-5-5")
+
+    def test_claude_eval_denies_the_gate_commands_in_the_argv(self):
+        # In eval the claude path must hard-deny what opencode denies via
+        # config; --disallowedTools is the enforcement, not the prose.
+        self.env["HARNESS_IN_EVAL"] = "1"
+        out = self.claude_agent("implement", "do it", text="eval ok",
+                                session="claude-eval")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        argv = self.claude_calls()[-1]["argv"]
+        self.assertEqual(argv[argv.index("--disallowedTools") + 1],
+                         "Bash(*harness verify:*) Bash(*verify.sh*) "
+                         "Bash(*harness eval:*) Bash(*eval.sh*) "
+                         "Bash(*harness agent:*) Bash(*agent.py*)")
+        contract = argv[argv.index("--append-system-prompt") + 1]
+        self.assertIn("Do not run scripts/harness verify, eval or agent",
+                      contract)
+
+    def test_claude_other_failures_do_not_fall_back(self):
+        out = self.claude_agent("reviewer-taste", "review it", events="",
+                                stderr="boom: disk full\n", exit="1",
+                                session="claude-boom")
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("claude exited 1", out.stderr)
+        self.assertIn("boom: disk full", out.stderr)
+        self.assertNotIn("fell back", out.stderr)
+        self.assertEqual(len(self.claude_calls()), 1)
+
+    def test_claude_result_only_reply_is_used_once(self):
+        session = "claude-result-only"
+        events = (json.dumps({"type": "system", "session_id": session}) + "\n"
+                  + json.dumps({"type": "result", "subtype": "success",
+                                "session_id": session,
+                                "result": "from result"}) + "\n")
+        out = self.claude_agent("reviewer-taste", "review it", events=events)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(out.stdout.strip(), "from result")
 
     def test_ps_shows_progress(self):
         runs = self.root / "runs"
