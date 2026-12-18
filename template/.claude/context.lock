@@ -8,7 +8,7 @@
     ".claude/skills/workflow/SKILL.md": "046f42db7bc1e79e",
     "doc": "0da52dd37839a80d",
     "scripts/agent.py": "b2c892d1e1e36503",
-    "scripts/brief.sh": "4eedc76fc294c2ff",
+    "scripts/brief.sh": "0b73ffa206ff1e42",
     "scripts/build-wiki.sh": "9abded546f400429",
     "scripts/context.py": "b13ab9080a00e38a",
     "scripts/eval.sh": "67a09dee473e78df",
@@ -32,14 +32,14 @@
   },
   ".claude/skills/handoff/SKILL.md": {
     "doc": "f4421ac0fa377383",
-    "scripts/brief.sh": "4eedc76fc294c2ff",
+    "scripts/brief.sh": "0b73ffa206ff1e42",
     "scripts/reflect.sh": "8189da96fb886d90",
     "scripts/wrap-up.sh": "981e3377c46cebf7"
   },
   ".claude/skills/orchestrate/SKILL.md": {
     "doc": "5ba70c045b20000e",
     "scripts/agent.py": "b2c892d1e1e36503",
-    "scripts/brief.sh": "4eedc76fc294c2ff",
+    "scripts/brief.sh": "0b73ffa206ff1e42",
     "scripts/review.sh": "292618fa5324f976",
     "scripts/verify.sh": "950abcd5dd1c382c",
     "scripts/wrap-up.sh": "981e3377c46cebf7"

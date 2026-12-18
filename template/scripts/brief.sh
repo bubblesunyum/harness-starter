@@ -833,11 +833,11 @@ if [ "$mark" = "1" ]; then
 fi
 text="$( { preflight; brief; } || true)"
 # --prepend is the contract, --append the fresh-link skill note. A named file
-# that is missing warns on stderr and is skipped — `h session` builds these
-# paths from another checkout's layout, and silence there would read as a
-# step that never ran. Unreadable (or vanished in the TOCTOU window) is like
-# missing, but loud: a failing cat under set -e would kill the hook with no
-# JSON at all, and a hook must emit valid JSON whatever failed upstream.
+# that is missing warns on stderr and is skipped — `scripts/harness session`
+# builds these paths from another checkout's layout, and silence there would
+# read as a step that never ran. Unreadable (or vanished in the TOCTOU window)
+# is like missing, but loud: a failing cat under set -e would kill the hook
+# with no JSON at all, and a hook must emit valid JSON whatever failed upstream.
 part_from_file() {
   local file="$1"
   if [ ! -f "$file" ]; then
@@ -858,9 +858,9 @@ fi
 if [ -n "$append" ]; then
   note_part="$(part_from_file "$append")" || note_part=""
 fi
-# A loud failure line is state, not contract: `h session` passes a missing or
-# unreadable AGENTS.md through --prepend as one such line, and it goes first
-# — ahead of the brief — so a broken checkout is the first thing seen.
+# A loud failure line is state, not contract: `scripts/harness session` passes
+# a missing or unreadable AGENTS.md through --prepend as one such line, and it
+# goes first — ahead of the brief — so a broken checkout is the first thing seen.
 case "$contract_part" in
   '✗ harness:'*)
     loud_part="$contract_part"

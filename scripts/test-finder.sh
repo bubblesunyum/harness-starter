@@ -33,16 +33,13 @@ failcase() { FAILS=$((FAILS + 1)); printf 'FAIL %s: %s\n' "$1" "$2"; }
 
 # --- fixtures ---
 
-# A fake project: scripts/harness and the scripts/h shim copied from this
-# tree. Sets $PROJ (no output — callers never capture, so the EXIT trap stays
-# in this shell).
+# A fake project: scripts/harness copied from this tree. Sets $PROJ (no
+# output — callers never capture, so the EXIT trap stays in this shell).
 newproj() {
   PROJ="$TMP/$1"
   mkdir -p "$PROJ/scripts" || return 1
   cp "$REPO/template/scripts/harness" "$PROJ/scripts/harness" || return 1
   chmod +x "$PROJ/scripts/harness" || return 1
-  cp "$REPO/template/scripts/h" "$PROJ/scripts/h" || return 1
-  chmod +x "$PROJ/scripts/h" || return 1
 }
 
 CHECKOUT="$TMP/checkout"
@@ -828,28 +825,6 @@ case_handover_shared() {
   fi
 }
 
-case_shim_execs_harness() {
-  newproj p28 || { echo "FAIL setup: p28"; exit 1; }
-  if ! HARNESS_HOME="$CHECKOUT" HARNESS_URL="$URL" "$PROJ/scripts/h" root >"$TMP/got" 2>"$TMP/err"; then
-    failcase "shim execs the sibling harness" "non-zero exit"
-    return
-  fi
-  printf '%s\n' "$CHECKOUT/template" > "$TMP/want"
-  if ! cmp -s "$TMP/want" "$TMP/got" || [ -s "$TMP/err" ]; then
-    failcase "shim execs the sibling harness" "wrong root on stdout or stderr noisy"
-    return
-  fi
-  if ! HARNESS_HOME="$CHECKOUT" HARNESS_URL="$URL" "$PROJ/scripts/harness" root >"$TMP/got2" 2>"$TMP/err"; then
-    failcase "shim execs the sibling harness" "harness root exited non-zero"
-    return
-  fi
-  if cmp -s "$TMP/got" "$TMP/got2"; then
-    pass "shim execs the sibling harness"
-  else
-    failcase "shim execs the sibling harness" "shim and harness resolved different roots"
-  fi
-}
-
 case_agent_run_quiet() {
   newproj p29 || { echo "FAIL setup: p29"; exit 1; }
   rc=0
@@ -914,7 +889,6 @@ case_link_prune_stacks
 case_link_no_stacks
 case_starter_self
 case_handover_shared
-case_shim_execs_harness
 case_agent_run_quiet
 
 if [ "$FAILS" -eq 0 ]; then

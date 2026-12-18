@@ -2950,8 +2950,9 @@ def _is_checkout(d):
     project lists before its first bead exists."""
     if (d / "scripts" / "dashboard.py").is_file():
         return True
-    # The current finder name, with the pre-rename one beside it: old trees
-    # carry the scripts/h resolver until migrate converts them.
+    # The current finder name, with the retired pre-rename one beside it:
+    # scripts/h is recognised so an unmigrated tree still lists here,
+    # until migrate converts its old finder or removes its shim.
     if (d / "scripts" / "harness").is_file():
         return True
     return (d / "scripts" / "h").is_file()

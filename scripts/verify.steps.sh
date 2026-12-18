@@ -25,15 +25,15 @@ unset HARNESS_PROJECT HARNESS_ROOT HARNESS_SOURCE
 # than an inline assignment on every probe command.
 export HARNESS_HOME="$PWD"
 
-probe_step --when "bin/* commands/add.sh commands/lib/* template/scripts/harness template/scripts/h template/stubs/* template/scripts/codex-support.py" "codex install context" python3 scripts/test-codex-install.py
-probe_step --when "bin/* commands/add.sh commands/lib/* template/scripts/harness template/scripts/h template/stubs/*" "project contract and export policy" python3 scripts/test-contract-overrides.py
+probe_step --when "bin/* commands/add.sh commands/lib/* template/scripts/harness template/stubs/* template/scripts/codex-support.py" "codex install context" python3 scripts/test-codex-install.py
+probe_step --when "bin/* commands/add.sh commands/lib/* template/scripts/harness template/stubs/*" "project contract and export policy" python3 scripts/test-contract-overrides.py
 # finder and contract split read the whole template/ (session output, every
 # file scanned for fill-in blocks), so no path list is narrow enough: always run.
 probe_step "finder resolution" bash scripts/test-finder.sh
 probe_step "harness refresh" bash scripts/test-refresh.sh
 probe_step "contract split" bash scripts/test-contract-split.sh
-probe_step --when "bin/* commands/add.sh commands/lib/* template/scripts/harness template/scripts/h template/stubs/* template/harness/* template/harness/evals/* scripts/harness scripts/verify.steps.sh scripts/review.scope.sh dashboard.toml" "reference install" bash scripts/test-reference-add.sh
-probe_step --when "bin/* commands/migrate.sh commands/add.sh commands/lib/* template/scripts/harness template/scripts/h template/stubs/*" "migrate a copied install" bash scripts/test-migrate.sh
+probe_step --when "bin/* commands/add.sh commands/lib/* template/scripts/harness template/stubs/* template/harness/* template/harness/evals/* scripts/harness scripts/verify.steps.sh scripts/review.scope.sh dashboard.toml" "reference install" bash scripts/test-reference-add.sh
+probe_step --when "bin/* commands/migrate.sh commands/add.sh commands/lib/* template/scripts/harness template/stubs/*" "migrate a copied install" bash scripts/test-migrate.sh
 
 # The starter runs by reference: its finder resolves to its own template/
 # first, so editing a template file takes effect in the next `scripts/harness`
@@ -75,6 +75,15 @@ step "shell parses" bash -c '
     [ -f "$f" ] || continue
     bash -n "$f" || { echo "error: $f"; exit 1; }
   done'
+
+# The root finder is the copy of the template finder this repo's own
+# SessionStart hook runs — byte-identical, so the two cannot drift the
+# way they did in har-gx0x. The fix is one cp, named on failure.
+step "root finder matches the template" bash -c '
+  cmp scripts/harness template/scripts/harness || {
+    echo "error: scripts/harness differs from template/scripts/harness — fix: cp template/scripts/harness scripts/harness"
+    exit 1
+  }'
 
 step "python parses" bash -c '
   set -e
@@ -1745,7 +1754,7 @@ probe_step --when "template/scripts/dashboard.py template/scripts/dashboard-pers
 # project's stacks in harness/stacks.txt and links only those stacks' guidance
 # (the path the reviewers read) — never a copy, and never guidance for someone
 # else's platform.
-probe_step --when "bin/* commands/add.sh commands/lib/* template/scripts/harness template/scripts/h template/harness/stacks/*" "add records stacks without copying guidance" bash -c '
+probe_step --when "bin/* commands/add.sh commands/lib/* template/scripts/harness template/harness/stacks/*" "add records stacks without copying guidance" bash -c '
   fresh_probe || exit 1
   touch "$probe/Package.swift" || { echo "error: cannot mark the probe as swift"; exit 1; }
   bin/harness add "$probe" >/dev/null 2>&1 || { echo "error: harness add failed"; exit 1; }
@@ -1765,7 +1774,7 @@ probe_step --when "bin/* commands/add.sh commands/lib/* template/scripts/harness
 
 # stacks.txt is the project's once written: a re-run of add never re-detects
 # over it — or a wrong guess could never be corrected for good.
-probe_step --when "bin/* commands/add.sh commands/lib/* template/scripts/harness template/scripts/h template/harness/stacks/*" "an edited stacks.txt survives a re-add" bash -c '
+probe_step --when "bin/* commands/add.sh commands/lib/* template/scripts/harness template/harness/stacks/*" "an edited stacks.txt survives a re-add" bash -c '
   fresh_probe || exit 1
   touch "$probe/Package.swift" || { echo "error: cannot mark the probe as swift"; exit 1; }
   bin/harness add "$probe" >/dev/null 2>&1 || { echo "error: harness add failed"; exit 1; }
@@ -1948,7 +1957,7 @@ probe_step --when "bin/* commands/add.sh commands/lib/*" "add refuses a copied i
 
 # A target that is already a reference install — scripts/harness, no copies —
 # re-runs idempotently instead of refusing.
-probe_step --when "bin/* commands/add.sh commands/lib/* template/scripts/harness template/scripts/h" "add re-runs idempotently over a reference install" bash -c '
+probe_step --when "bin/* commands/add.sh commands/lib/* template/scripts/harness" "add re-runs idempotently over a reference install" bash -c '
   golden_probe || exit 1
   out=$(bin/harness add "$probe" 2>&1) || { echo "error: re-add failed"; echo "$out"; exit 1; }
   if echo "$out" | grep -q "copied install"; then
@@ -1956,34 +1965,41 @@ probe_step --when "bin/* commands/add.sh commands/lib/* template/scripts/harness
   fi'
 
 # A pre rename tree carries the old finder at scripts/h with no harness.
-# Migrate writes the finder and leaves the shim in its place, and a second
-# apply changes nothing.
-probe_step --when "bin/* commands/migrate.sh commands/lib/* template/scripts/harness template/scripts/h" "migrate converts a project with scripts/h" bash -c '
+# Migrate writes the finder, removes scripts/h, and a second apply
+# changes nothing.
+probe_step --when "bin/* commands/migrate.sh commands/lib/* template/scripts/harness" "migrate converts a project with scripts/h" bash -c '
   fresh_probe || exit 1
   mkdir -p "$probe/scripts" || { echo "error: cannot make scripts"; exit 1; }
   # Genuinely old finder text: the newest historic blob under either finder
-  # path that matches neither the current finder nor the current shim, so the
-  # probe exercises the historic-stub branches instead of the harness-bytes one.
+  # path that matches neither the current finder nor the retired shim, so the
+  # probe exercises the historic-removal branches instead of the harness-bytes one.
   harness_txt="$PWD/template/scripts/harness"
-  shim_txt="$PWD/template/scripts/h"
+  shim_expected="$probe/shim-expected"
+  printf "#!/bin/bash\nexec \"\$(dirname \"\$0\")/harness\" \"\$@\"\n" > "$shim_expected" ||
+    { echo "error: cannot write the expected shim text"; exit 1; }
   cands="$(git -C "$PWD" log --all --format="%H" --follow -- template/scripts/harness 2>/dev/null)"
   [ -n "$cands" ] || cands="$(git -C "$PWD" log --all --format="%H" -- template/scripts/h 2>/dev/null)"
   old_found=""
   for c in $cands; do
     for p in template/scripts/harness template/scripts/h; do
       if git -C "$PWD" show "$c:$p" >"$probe/scripts/h" 2>/dev/null; then
-        if ! cmp -s "$probe/scripts/h" "$harness_txt" && ! cmp -s "$probe/scripts/h" "$shim_txt"; then old_found="$c:$p"; break 2; fi
+        if ! cmp -s "$probe/scripts/h" "$harness_txt" && ! cmp -s "$probe/scripts/h" "$shim_expected"; then old_found="$c:$p"; break 2; fi
       fi
     done
   done
   [ -n "$old_found" ] || { echo "error: no genuinely old finder text in history - shallow clone?"; exit 1; }
+  rm -f "$shim_expected" || { echo "error: cannot remove the expected shim text"; exit 1; }
   chmod +x "$probe/scripts/h" || { echo "error: cannot chmod old finder"; exit 1; }
   (cd "$probe" && git add -A >/dev/null 2>&1 && git -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit --no-verify -qm "seed old finder" >/dev/null 2>&1) || { echo "error: cannot commit old finder"; exit 1; }
   out=$(bin/harness migrate --apply "$probe" 2>&1) || { echo "error: migrate failed"; echo "$out"; exit 1; }
+  printf "%s\n" "$out" | grep -q "remove.*scripts/h — old finder" ||
+    { echo "error: migrate never planned the old finder for removal"; echo "$out"; exit 1; }
   [ -f "$probe/scripts/harness" ] || { echo "error: migrate never wrote the finder"; exit 1; }
   [ -x "$probe/scripts/harness" ] || { echo "error: finder not executable"; exit 1; }
-  [ -x "$probe/scripts/h" ] || { echo "error: shim not executable"; exit 1; }
-  cmp -s "$shim_txt" "$probe/scripts/h" || { echo "error: scripts/h is not the shim"; exit 1; }
+  if [ -e "$probe/scripts/h" ] || [ -L "$probe/scripts/h" ]; then
+    echo "error: scripts/h survived — the old finder was not removed"; exit 1;
+  fi
+  cmp -s "$harness_txt" "$probe/scripts/harness" || { echo "error: scripts/harness is not the current finder"; exit 1; }
   (cd "$probe" && git add -A >/dev/null 2>&1 && git -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit --no-verify -qm "migrate old finder" >/dev/null 2>&1) || { echo "error: cannot commit migration"; exit 1; }
   out2=$(bin/harness migrate --apply "$probe" 2>&1) || { echo "error: second migrate failed"; echo "$out2"; exit 1; }
   if [ -n "$(git -C "$probe" status --porcelain)" ]; then

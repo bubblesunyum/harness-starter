@@ -93,7 +93,6 @@ opencode.json
 scripts/hooks/commit-msg
 scripts/hooks/pre-commit
 scripts/harness
-scripts/h
 harness/seat.md
 AGENTS.local.md
 scripts/verify.steps.sh
@@ -134,22 +133,23 @@ assert "bd prime" not in open(sys.argv[2]).read(), "bd prime survived in hooks.j
 PYEOF
     failcase "reference writes stubs seeds and finder" "hook stubs lost their substance: $(head -1 "$TMP/hooks.err" 2>/dev/null)"
   else
-    # Nothing under scripts/ besides the finder, the shim, and the seeds.
+    # Nothing under scripts/ besides the finder and the seeds. The retired
+    # scripts/h shim is not written — the exact listing below would catch
+    # it, and the explicit check names it if that ever changes.
     scripts="$(cd "$PROJ" && find scripts | sort)"
     want_scripts="scripts
-scripts/h
 scripts/harness
 scripts/hooks
 scripts/hooks/commit-msg
 scripts/hooks/pre-commit
 scripts/review.scope.sh
 scripts/verify.steps.sh"
-    if [ "$scripts" != "$want_scripts" ]; then
-      failcase "reference writes stubs seeds and finder" "scripts/ holds more than harness, the shim, hooks/ and the seeds"
-    elif [ ! -x "$PROJ/scripts/harness" ] || [ ! -x "$PROJ/scripts/h" ] || [ ! -x "$PROJ/scripts/hooks/commit-msg" ] || [ ! -x "$PROJ/scripts/hooks/pre-commit" ]; then
-      failcase "reference writes stubs seeds and finder" "harness, the shim, or a hook lost its executable bit"
-    elif ! grep -qF 'exec "$(dirname "$0")/harness"' "$PROJ/scripts/h" 2>/dev/null; then
-      failcase "reference writes stubs seeds and finder" "the shim never execs the sibling harness"
+    if [ -e "$PROJ/scripts/h" ] || [ -L "$PROJ/scripts/h" ]; then
+      failcase "reference writes stubs seeds and finder" "add wrote the retired scripts/h shim"
+    elif [ "$scripts" != "$want_scripts" ]; then
+      failcase "reference writes stubs seeds and finder" "scripts/ holds more than the harness, hooks/ and the seeds"
+    elif [ ! -x "$PROJ/scripts/harness" ] || [ ! -x "$PROJ/scripts/hooks/commit-msg" ] || [ ! -x "$PROJ/scripts/hooks/pre-commit" ]; then
+      failcase "reference writes stubs seeds and finder" "the harness or a hook lost its executable bit"
     elif ! grep -qF '@AGENTS.md' "$PROJ/CLAUDE.md" 2>/dev/null; then
       failcase "reference writes stubs seeds and finder" "CLAUDE.md never imports AGENTS.md"
     else
@@ -403,10 +403,10 @@ fi
 
 # --- modes: installed files read like any checkout's (mktemp makes 0600) ---
 mode_of() { stat -f '%Lp' "$1" 2>/dev/null || stat -c '%a' "$1" 2>/dev/null; }
-if [ "$(mode_of "$PROJ/AGENTS.md")" = 644 ] && [ "$(mode_of "$PROJ/scripts/harness")" = 755 ] && [ "$(mode_of "$PROJ/scripts/h")" = 755 ]; then
+if [ "$(mode_of "$PROJ/AGENTS.md")" = 644 ] && [ "$(mode_of "$PROJ/scripts/harness")" = 755 ]; then
   pass "installed files keep readable modes"
 else
-  failcase "installed files keep readable modes" "AGENTS.md $(mode_of "$PROJ/AGENTS.md"), scripts/harness $(mode_of "$PROJ/scripts/harness"), scripts/h $(mode_of "$PROJ/scripts/h") — want 644, 755 and 755"
+  failcase "installed files keep readable modes" "AGENTS.md $(mode_of "$PROJ/AGENTS.md"), scripts/harness $(mode_of "$PROJ/scripts/harness") — want 644 and 755"
 fi
 
 # --- last: no install wrote through a link into the shared checkout ---

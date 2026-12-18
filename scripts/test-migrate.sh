@@ -198,6 +198,13 @@ if grep -q "stub.*AGENTS\.md" "$TMP/dry.log" 2>/dev/null; then
 else
   failcase "dry run stubs the matching contract" "no stub fate for AGENTS.md"
 fi
+# The fixture's scripts/h is the pre-rename finder (the old tree carried no
+# scripts/harness): planned for removal, with the harness write in its place.
+if grep -q "remove.*scripts/h — old finder" "$TMP/dry.log" 2>/dev/null; then
+  pass "dry run removes the pre-rename scripts/h finder"
+else
+  failcase "dry run removes the pre-rename scripts/h finder" "no remove fate for the old scripts/h finder"
+fi
 if [ -z "$(git -C "$FIX" status --porcelain)" ]; then
   pass "dry run changes nothing"
 else
@@ -293,8 +300,10 @@ for stub in AGENTS.md opencode.json .codex/hooks.json scripts/hooks/commit-msg s
   cmp -s "$REPO/template/stubs/$stub" "$FIX/$stub" || stub_miss="$stub_miss $stub"
 done
 [ -x "$FIX/scripts/harness" ] || stub_miss="$stub_miss scripts/harness(not executable)"
-[ -x "$FIX/scripts/h" ] || stub_miss="$stub_miss scripts/h(not executable)"
-cmp -s "$REPO/template/scripts/h" "$FIX/scripts/h" 2>/dev/null || stub_miss="$stub_miss scripts/h(not the shim)"
+cmp -s "$REPO/template/scripts/harness" "$FIX/scripts/harness" 2>/dev/null || stub_miss="$stub_miss scripts/harness(not the current finder)"
+if [ -e "$FIX/scripts/h" ] || [ -L "$FIX/scripts/h" ]; then
+  stub_miss="$stub_miss scripts/h(still present after the old finder was replaced)"
+fi
 grep -q "scripts/harness session" "$FIX/.claude/settings.json" 2>/dev/null || stub_miss="$stub_miss .claude/settings.json(no session hook)"
 if ! grep -qF 'scripts/hooks/pre-commit' "$FIX/.beads/hooks/pre-commit" 2>/dev/null; then
   stub_miss="$stub_miss .beads/hooks/pre-commit(no pre-commit delegate)"
@@ -385,6 +394,70 @@ else
   else
     pass "a commit refreshes the export on the converted tree"
   fi
+fi
+
+# --- the retired shim on an already-migrated tree, and a customised
+# scripts/h: the shim is removed, unrecognised content is kept and named.
+# Minimal clean git trees, like the verify probe's pre-rename fixture:
+# migrate --apply refuses a dirty tree, so each is committed first. ---
+SHIMFIX="$TMP/shimfix"
+mkdir -p "$SHIMFIX/scripts" || { echo "FAIL setup: cannot make the shim fixture"; exit 1; }
+git init -q "$SHIMFIX" || { echo "FAIL setup: cannot init the shim fixture"; exit 1; }
+cp "$REPO/template/scripts/harness" "$SHIMFIX/scripts/harness" || { echo "FAIL setup: cannot copy the finder into the shim fixture"; exit 1; }
+chmod +x "$SHIMFIX/scripts/harness" || { echo "FAIL setup: cannot chmod the shim-fixture finder"; exit 1; }
+cat > "$SHIMFIX/scripts/h" <<'EOF' || { echo "FAIL setup: cannot write the shim fixture"; exit 1; }
+#!/bin/bash
+exec "$(dirname "$0")/harness" "$@"
+EOF
+chmod +x "$SHIMFIX/scripts/h" || { echo "FAIL setup: cannot chmod the shim fixture"; exit 1; }
+(cd "$SHIMFIX" && git add -A >/dev/null 2>&1 && git -c commit.gpgsign=false commit --no-verify -qm "shim fixture $BID" >/dev/null 2>&1) ||
+  { echo "FAIL setup: cannot commit the shim fixture"; exit 1; }
+if ! "$REPO/bin/harness" migrate "$SHIMFIX" >"$TMP/shim-dry.log" 2>&1; then
+  failcase "dry run removes the retired scripts/h shim" "non-zero exit on a clean tree"
+elif grep -q "remove.*scripts/h — the scripts/h shim is retired; scripts/harness is the finder" "$TMP/shim-dry.log" 2>/dev/null; then
+  pass "dry run removes the retired scripts/h shim"
+else
+  failcase "dry run removes the retired scripts/h shim" "no shim-retired remove fate for scripts/h"
+fi
+if ! "$REPO/bin/harness" migrate --apply "$SHIMFIX" >"$TMP/shim-apply.log" 2>&1; then
+  failcase "apply removes the retired scripts/h shim" "non-zero exit: $(head -1 "$TMP/shim-apply.log" 2>/dev/null)"
+elif [ -e "$SHIMFIX/scripts/h" ] || [ -L "$SHIMFIX/scripts/h" ]; then
+  failcase "apply removes the retired scripts/h shim" "scripts/h survived --apply"
+elif ! cmp -s "$REPO/template/scripts/harness" "$SHIMFIX/scripts/harness" 2>/dev/null; then
+  failcase "apply removes the retired scripts/h shim" "scripts/harness is not the current finder after --apply"
+else
+  pass "apply removes the retired scripts/h shim"
+fi
+
+CUSTOMFIX="$TMP/customfix"
+mkdir -p "$CUSTOMFIX/scripts" || { echo "FAIL setup: cannot make the custom fixture"; exit 1; }
+git init -q "$CUSTOMFIX" || { echo "FAIL setup: cannot init the custom fixture"; exit 1; }
+cat > "$CUSTOMFIX/scripts/h" <<'EOF' || { echo "FAIL setup: cannot write the custom fixture"; exit 1; }
+#!/bin/bash
+# the project's own launcher — migrate must keep this
+echo custom-h
+EOF
+chmod +x "$CUSTOMFIX/scripts/h" || { echo "FAIL setup: cannot chmod the custom fixture"; exit 1; }
+cp "$CUSTOMFIX/scripts/h" "$TMP/custom-h.before" || { echo "FAIL setup: cannot save the custom fixture"; exit 1; }
+(cd "$CUSTOMFIX" && git add -A >/dev/null 2>&1 && git -c commit.gpgsign=false commit --no-verify -qm "custom fixture $BID" >/dev/null 2>&1) ||
+  { echo "FAIL setup: cannot commit the custom fixture"; exit 1; }
+if ! "$REPO/bin/harness" migrate "$CUSTOMFIX" >"$TMP/custom-dry.log" 2>&1; then
+  failcase "dry run keeps and names a customised scripts/h" "non-zero exit on a clean tree"
+elif grep -q "name.*scripts/h — differs from the shared file; left in place. customised — kept; scripts/h is retired, check what it does and remove it by hand" "$TMP/custom-dry.log" 2>/dev/null; then
+  pass "dry run keeps and names a customised scripts/h"
+else
+  failcase "dry run keeps and names a customised scripts/h" "no customised-kept name fate for scripts/h"
+fi
+if ! "$REPO/bin/harness" migrate --apply "$CUSTOMFIX" >"$TMP/custom-apply.log" 2>&1; then
+  failcase "apply keeps and names a customised scripts/h" "non-zero exit: $(head -1 "$TMP/custom-apply.log" 2>/dev/null)"
+elif ! cmp -s "$TMP/custom-h.before" "$CUSTOMFIX/scripts/h" 2>/dev/null; then
+  failcase "apply keeps and names a customised scripts/h" "customised scripts/h changed or went"
+elif ! grep -q "name.*scripts/h — differs from the shared file; left in place. customised — kept; scripts/h is retired, check what it does and remove it by hand" "$TMP/custom-apply.log" 2>/dev/null; then
+  failcase "apply keeps and names a customised scripts/h" "apply log never named the customised scripts/h"
+elif ! cmp -s "$REPO/template/scripts/harness" "$CUSTOMFIX/scripts/harness" 2>/dev/null; then
+  failcase "apply keeps and names a customised scripts/h" "scripts/harness was not installed beside the kept file"
+else
+  pass "apply keeps and names a customised scripts/h"
 fi
 
 # --- the shared checkout is untouched ---

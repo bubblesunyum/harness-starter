@@ -5219,10 +5219,14 @@
       // checkout that started it (identity's root, not the viewed root, which
       // moves on switch). No `dashboard down`: old boards that lost their
       // claim have nothing for it to read.
-      // scripts/h, not scripts/harness: older installs have only the former,
-      // and a missing launcher would leave the board killed and not restarted.
+      // scripts/harness when the checkout has it, scripts/h only on a
+      // pre-rename tree that has no finder yet: the tip kills the board
+      // first, so naming a missing launcher would leave it dead (the
+      // 2026-12-15 incident). The fallback can go once no project
+      // carries only scripts/h. Existence, not `||` on exit, chooses:
+      // a board stopped by Ctrl-C must not spawn a second one.
       function restartCommand(root, port) {
-        return `cd ${shellQuote(root)} && lsof -ti tcp:${port} -sTCP:LISTEN | xargs kill; sleep 1; scripts/h dashboard --port ${port}`
+        return `cd ${shellQuote(root)} && lsof -ti tcp:${port} -sTCP:LISTEN | xargs kill; sleep 1; if [ -e scripts/harness ]; then scripts/harness dashboard --port ${port}; else scripts/h dashboard --port ${port}; fi`
       }
       let _identityRoot = null
       let _identityTried = false

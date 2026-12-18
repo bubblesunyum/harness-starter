@@ -508,10 +508,9 @@ harness_reference_root() {
 
 # Everything an `add --reference` install writes, as project-relative paths,
 # one per line: the stubs, the seeds and harness data files as today, and the
-# scripts/harness finder plus the scripts/h shim that execs it. No shared
-# scripts, no skills, no agents, no HARNESS.md,
-# no stacks guidance — those stay in the shared checkout and arrive through
-# `scripts/harness link` and dispatch instead.
+# scripts/harness finder. No shared scripts, no skills, no agents, no
+# HARNESS.md, no stacks guidance — those stay in the shared checkout and
+# arrive through `scripts/harness link` and dispatch instead.
 harness_reference_files() {
   cat <<'EOF'
 AGENTS.md
@@ -522,7 +521,6 @@ opencode.json
 scripts/hooks/commit-msg
 scripts/hooks/pre-commit
 scripts/harness
-scripts/h
 harness/seat.md
 AGENTS.local.md
 scripts/verify.steps.sh

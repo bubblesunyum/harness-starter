@@ -325,7 +325,7 @@ const B = {project: 'B', root: '/b'}
   assert.ok(!s.fetches.some((f) => f.url === 'worktree/pull'), 'a missing key never POSTs a pull')
   assert.ok(noteVisible(s))
   assert.match(noteText(s), /running old code that can't pull yet/)
-  assert.match(noteText(s), /scripts\/h dashboard --port 7123/)
+  assert.match(noteText(s), /if \[ -e scripts\/harness \]; then scripts\/harness dashboard --port 7123; else scripts\/h dashboard --port 7123; fi/)
 }
 {
   // Merely stale still POSTs: the running code may well support it.

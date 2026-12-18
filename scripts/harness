@@ -8,10 +8,11 @@
 #
 #   scripts/harness root                       print the resolved root, nothing else
 #   scripts/harness doctor                     project, root, source, shadows
+#   scripts/harness refresh                    pull the fetched .harness/ copy
 #   scripts/harness link                       symlink shared skills/agents/stacks here
-#   scripts/harness session [--hook]           link, then the contract plus the brief
+#   scripts/harness session [--hook]           link, then the brief plus the contract
 #   scripts/harness hook <name> [args]         run the shared hook for this project
-#   scripts/harness brief|verify|review|...    run the shared script for this project
+#   scripts/harness brief|verify|review|reflect|...    run the shared script for this project
 #
 # Resolution itself is silent on both streams, so `harness root` and dispatch keep
 # machine-readable output clean. The fetch announces itself on stderr and
@@ -152,12 +153,14 @@ usage() {
 usage: h [-h|--help] <command> [args]
   root        print the resolved harness root
   doctor      show project, root, source, revision, and shadows
+  refresh     pull the fetched .harness/ copy
   link        symlink shared skills/agents/stacks into this project
-  session     link, then the contract plus the brief [--hook for SessionStart JSON]
+  session     link, then the brief plus the contract [--hook for SessionStart JSON]
   hook        run the shared hook for this project
   brief       session brief
   verify      run the gate
   review      build a review packet
+  reflect     build a reflect packet and preview candidates
   wrap-up     close-out checks
   ledger-push push the ledger
   ledger-export-check  check the committed ledger export matches
@@ -172,6 +175,55 @@ usage: h [-h|--help] <command> [args]
 EOF
 }
 
+# The opencode-readable contract link: a clone or worktree can lose the
+# gitignored link, leaving a session with no brief and no line saying why.
+# Prints the state link_contract keeps by, so the fix is obvious.
+doctor_contract_status() {
+  contract_dst="$PROJECT/.harness-contract.md"
+  contract_src="$ROOT/AGENTS.md"
+  if [ ! -e "$contract_dst" ] && [ ! -L "$contract_dst" ]; then
+    contract_status="missing"
+  elif [ -L "$contract_dst" ] && [ ! -e "$contract_dst" ]; then
+    contract_status="dangling"
+  elif [ -L "$contract_dst" ]; then
+    # The same predicate link_contract keeps by: an exact match is the link
+    # it maintains, anything else resolving is a moved root or a hand link.
+    if [ "$(readlink "$contract_dst")" = "$contract_src" ]; then
+      contract_status="ok"
+    else
+      contract_status="stale"
+    fi
+  else
+    # A real file where the link belongs is stale generated output, not a
+    # project override the way a real skill file is — link_contract replaces it.
+    contract_status="stale"
+  fi
+  printf '%s\n' "$contract_status"
+}
+
+# The session plugin: a partial copy can lose the committed file, leaving a
+# session with no brief and no line saying why. Prints ok/missing/dangling/differs.
+doctor_plugin_status() {
+  plugin_dst="$PROJECT/.opencode/plugins/harness-session.js"
+  # The shared copy resolves through stubs/ when present, the way
+  # harness_reference_src resolves installer sources — never a hardcoded path.
+  if [ -e "$ROOT/stubs/.opencode/plugins/harness-session.js" ]; then
+    plugin_src="$ROOT/stubs/.opencode/plugins/harness-session.js"
+  else
+    plugin_src="$ROOT/.opencode/plugins/harness-session.js"
+  fi
+  if [ ! -e "$plugin_dst" ] && [ ! -L "$plugin_dst" ]; then
+    plugin_status="missing"
+  elif [ -L "$plugin_dst" ] && [ ! -e "$plugin_dst" ]; then
+    plugin_status="dangling"
+  elif cmp -s "$plugin_src" "$plugin_dst" 2>/dev/null; then
+    plugin_status="ok"
+  else
+    plugin_status="differs"
+  fi
+  printf '%s\n' "$plugin_status"
+}
+
 cmd_doctor() {
   rev=""
   rev="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null)" || rev=""
@@ -182,6 +234,8 @@ cmd_doctor() {
   printf 'root: %s\n' "$ROOT"
   printf 'source: %s\n' "$SOURCE"
   printf 'revision: %s\n' "$rev"
+  printf 'contract link: %s\n' "$(doctor_contract_status)"
+  printf 'opencode plugin: %s\n' "$(doctor_plugin_status)"
   # Every shared script the project shadows or overlays. verify.steps.sh
   # and review.scope.sh are overlays the project extends; anything else a
   # project copy fully replaces is a shadow.
@@ -198,6 +252,44 @@ cmd_doctor() {
       esac
     fi
   done
+}
+
+# The fetched copy is the only source the finder may pull: the others are
+# checkouts the user owns, and a symlinked .harness/ is one of those wearing a
+# fetched path. A failed pull never fails the round — the caller carries on
+# on the current copy and reports the line.
+cmd_refresh() {
+  local fetched_dir old_sha new_sha pull_out reason line
+  fetched_dir="$PROJECT/.harness"
+  if [ "$SOURCE" != "fetched" ] || [ -L "$fetched_dir" ]; then
+    if [ "$SOURCE" = "fetched" ]; then
+      printf "harness: using fetched (.harness/ is a symlink) — not pulled; it's yours to update\n"
+    else
+      printf "harness: using %s — not pulled; it's yours to update\n" "$SOURCE"
+    fi
+    return 0
+  fi
+  old_sha="$(git -C "$fetched_dir" rev-parse --short HEAD 2>/dev/null)" || old_sha=""
+  # The pull is the last substantive step: when SOURCE is fetched this finder
+  # may itself live in .harness/ and be replaced under the running bash, so
+  # nothing after it may depend on reading more of this file.
+  if ! pull_out="$(GIT_TERMINAL_PROMPT=0 git -C "$fetched_dir" -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=30 pull --ff-only 2>&1)"; then
+    reason="$(printf '%s' "$pull_out" | tr '\n' ' ' | sed -e 's/[[:space:]][[:space:]]*/ /g' -e 's/^ //' -e 's/ $//')"
+    [ -n "$reason" ] || reason="git pull failed"
+    [ -n "$old_sha" ] || old_sha="unknown"
+    line="harness: refresh failed ($reason) — continuing on the current copy at $old_sha; say so in the round report"
+    printf '%s\n' "$line"
+    printf '%s\n' "$line" >&2
+    return 0
+  fi
+  new_sha="$(git -C "$fetched_dir" rev-parse --short HEAD 2>/dev/null)" || new_sha=""
+  [ -n "$new_sha" ] || new_sha="unknown"
+  if [ -n "$old_sha" ] && [ "$old_sha" = "$new_sha" ]; then
+    printf 'harness: .harness/ already current at %s\n' "$new_sha"
+  else
+    [ -n "$old_sha" ] || old_sha="unknown"
+    printf 'harness: refreshed .harness/ %s → %s\n' "$old_sha" "$new_sha"
+  fi
 }
 
 # Link one shared entry into the project dir: an already-correct link stays,
@@ -293,6 +385,10 @@ cmd_link() {
   link_stacks
   link_contract
   link_codex
+  # The per-session live journal: gitignored, so one session's loop notes
+  # never show up as another session's diff. The target's .gitignore is the
+  # target's, so this is one line, not a file.
+  ensure_gitignore "$PROJECT/.gitignore" "harness/handoffs/.live-*.md"
 }
 
 # A name in harness/stacks.txt with no shared guidance: loud, never fatal.
@@ -443,6 +539,20 @@ print(json.dumps({"hookSpecificOutput": {
   fi
 }
 
+# Headless worker runs get no brief: agent.py sets HARNESS_AGENT_RUN=1 on
+# its children and hands each its packet as arguments, so injecting the
+# whole startup text (~9.5k chars) into every one would bury the packet —
+# and linking skills for them is work nobody in that run reads. $1 is
+# session's hook mode: 1 (--hook) still owes the caller valid JSON, just
+# with empty context. Outside an agent run, return and let the caller go on.
+exit_if_agent_run() {
+  [ "${HARNESS_AGENT_RUN:-}" = "1" ] || return 0
+  if [ "${1:-0}" -eq 1 ]; then
+    emit_hook_json ""
+  fi
+  exit 0
+}
+
 cmd_session() {
   hook_mode=0
   if [ "${1:-}" = "--hook" ]; then
@@ -452,6 +562,7 @@ cmd_session() {
   if [ $# -gt 0 ]; then
     fail "no such session option '$1'" "use: h session [--hook]" 2
   fi
+  exit_if_agent_run "$hook_mode"
   # Soft resolve: resolve() exits the subshell on failure, the parent stays
   # alive to report it softly — a SessionStart hook must never fail the
   # session it opens. ROOT/SOURCE travel back through files.
@@ -505,23 +616,30 @@ cmd_session() {
     fi
   fi
   # Fresh clone's first session: Claude Code only discovers skills present at
-  # launch, so name each shared SKILL.md to read directly this time — it
-  # loads natively from the next.
+  # launch, so name the skills folder(s) to read from directly this time — it
+  # loads natively from the next. One folder line, not one per skill: the
+  # folder is the durable pointer, and per-file paths rot as skills are added.
+  # A run that linked skills but finds neither folder is a damaged checkout:
+  # say so loudly instead of printing a header that points nowhere.
   append_tmp=""
   if [ "$skill_linked_new" -eq 1 ]; then
     append_tmp="$(mktemp)" || fail "cannot make a temp file" "check /tmp"
-    {
-      printf 'note: this run linked shared skills — Claude Code only discovers skills present at launch, so read SKILL.md directly this session; it loads natively from the next:\n'
-      for d in "$ROOT/.claude/skills" "$ROOT/.agents/skills"; do
-        if [ -d "$d" ]; then
-          for f in "$d"/*/SKILL.md; do
-            if [ -e "$f" ] || [ -L "$f" ]; then
-              printf '  %s\n' "$f"
-            fi
-          done
-        fi
-      done
-    } >"$append_tmp"
+    skills_line="  read the SKILL.md files under"
+    skills_seen=0
+    for d in "$ROOT/.claude/skills" "$ROOT/.agents/skills"; do
+      if [ -d "$d" ]; then
+        skills_line="$skills_line $d"
+        skills_seen=1
+      fi
+    done
+    if [ "$skills_seen" -eq 1 ]; then
+      {
+        printf 'note: this run linked shared skills — Claude Code only discovers skills present at launch, so read SKILL.md directly this session; it loads natively from the next:\n'
+        printf '%s\n' "$skills_line"
+      } >"$append_tmp"
+    else
+      printf '✗ harness: %s has no .claude/skills or .agents/skills folder — the checkout is damaged; re-fetch it or point HARNESS_HOME at a harness-starter clone\n' "$ROOT" >"$append_tmp"
+    fi
   fi
   # A project copy shadows the shared one, the same way dispatch resolves.
   if [ -f "$PROJECT/scripts/brief.sh" ]; then
@@ -589,6 +707,7 @@ cmd_dispatch() {
     brief) file="brief.sh" ;;
     verify) file="verify.sh" ;;
     review) file="review.sh" ;;
+    reflect) file="reflect.sh" ;;
     wrap-up) file="wrap-up.sh" ;;
     ledger-push) file="ledger-push.sh" ;;
     ledger-export-check) file="ledger-export-check.sh" ;;
@@ -600,7 +719,7 @@ cmd_dispatch() {
     codex-support) file="codex-support.py" ;;
     opencode-agents) file="opencode-agents.py" ;;
     opencode-pin) file="opencode-pin.py" ;;
-    *) fail "no such command '$name'" "use one of: root doctor link session hook brief verify review wrap-up ledger-push ledger-export-check agent context dashboard dashboard-persist models codex-support opencode-agents opencode-pin" 2 ;; 
+    *) fail "no such command '$name'" "use one of: root doctor refresh link session hook brief verify review reflect wrap-up ledger-push ledger-export-check agent context dashboard dashboard-persist models codex-support opencode-agents opencode-pin" 2 ;;
   esac
   # A project copy shadows the shared one; that is how overlays win.
   if [ -f "$PROJECT/scripts/$file" ]; then
@@ -636,7 +755,27 @@ hand_over() {
 }
 
 main() {
-  case "${1:-}" in ""|-h|--help) ;; *) hand_over "$@" ;; esac
+  # refresh runs here, before the hand-over: the fetched copy it exists to
+  # pull may predate refresh, and handing over first would exec into that
+  # old finder and die with "no such command 'refresh'". This committed
+  # copy is new enough to pull, so it pulls itself and never hands over.
+  # session in an agent run runs here too: the resolved shared finder may
+  # be older than this committed copy and predate the quiet check, so
+  # handing over first would hand a headless run the full brief and the
+  # links it must not get. Only the exact plain and --hook shapes
+  # short-circuit here; anything else falls through to the hand-over to
+  # be judged there.
+  case "${1:-}" in
+    ""|-h|--help|refresh) ;;
+    session)
+      case "${2:-}" in
+        "") exit_if_agent_run 0 ;;
+        --hook) if [ $# -eq 2 ]; then exit_if_agent_run 1; fi ;;
+      esac
+      hand_over "$@"
+      ;;
+    *) hand_over "$@" ;;
+  esac
   if [ $# -eq 0 ]; then
     usage
     exit 0
@@ -652,6 +791,10 @@ main() {
     doctor)
       resolve
       cmd_doctor
+      ;;
+    refresh)
+      resolve
+      cmd_refresh
       ;;
     link)
       resolve

@@ -114,6 +114,12 @@ for ref_rel in $(harness_reference_files); do
   printf '%s\n' "$files" | grep -qxF "$ref_rel" || files="$files
 $ref_rel"
 done
+# scripts/h left template/ when the shim retired, so it no longer joins
+# the list from there — but a project still carrying one must still be
+# classified (removed, converted, or named), never silently skipped as
+# an own file migrate never looked at. Absent, it classifies to nothing.
+printf '%s\n' "$files" | grep -qxF "scripts/h" || files="$files
+scripts/h"
 # A broken diverged list fails before anything is written — in the dry run as
 # well as --apply — or a typo silently un-acknowledges the fork it meant.
 migrate_validate_diverged "$files" "$diverged_want" || exit 1
@@ -242,33 +248,45 @@ migrate_classify_stub() {
   fi
 }
 
-# The old finder path, now a shim. A project with the old scripts/h and no
-# scripts/harness is a pre-rename tree: the harness write installs the finder
-# and the shim takes this path. Already-migrated trees carry the shim and
-# keep it. Historic blobs are looked up under both finder paths: the rename
-# moved the file, so newer history answers under scripts/harness and older
+# The retired scripts/h shim, byte for byte as the template shipped it.
+# A constant here because the template file is gone: migrate still has to
+# recognise a project's copy in order to remove it, and keeping the shim
+# in template/ just so migrate could delete it elsewhere would keep the
+# retired launcher installable.
+MIGRATE_SCRIPTS_H_SHIM='#!/bin/bash
+exec "$(dirname "$0")/harness" "$@"'
+
+# A project's scripts/h, under the shim's retirement. Only content migrate
+# can identify as a known harness version may go:
+#   the shim itself                  remove — scripts/harness is the finder
+#   an old finder, in a tree with    remove — the harness write installs
+#   no scripts/harness yet           scripts/harness in its place
+#   anything else                    name and keep — never delete what
+#                                    migrate cannot identify
+# Historic blobs are looked up under both finder paths: the rename moved
+# the file, so newer history answers under scripts/harness and older
 # history only under scripts/h.
 migrate_classify_shim() {
-  local rel="$1" histsha
-  harness_render "$TEMPLATE/$rel" > "$rendered"
-  if harness_same "$rel" "$rendered" "$target/$rel"; then
-    migrate_plan_add "keep" "$rel" "already the shim"
+  local rel="$1" histsha histpath
+  printf '%s\n' "$MIGRATE_SCRIPTS_H_SHIM" > "$rendered"
+  if cmp -s "$rendered" "$target/$rel"; then
+    migrate_plan_add "remove" "$rel" "the scripts/h shim is retired; scripts/harness is the finder"
     return
   fi
   if [ ! -e "$target/scripts/harness" ]; then
     harness_render "$TEMPLATE/scripts/harness" > "$rendered" 2>/dev/null || : > "$rendered"
     if [ -s "$rendered" ] && harness_same "scripts/harness" "$rendered" "$target/$rel"; then
-      migrate_plan_add "stub" "$rel" "old finder; the shim takes its place"
-    elif histsha="$(migrate_historic_sha "$HERE" "scripts/harness" "$target/$rel" "$histcache")"; then
-      migrate_plan_add "stub" "$rel" "old finder from an older starter revision ($histsha); the shim takes its place"
-    elif histsha="$(migrate_historic_sha "$HERE" "scripts/h" "$target/$rel" "$histcache")"; then
-      migrate_plan_add "stub" "$rel" "old finder from an older starter revision ($histsha); the shim takes its place"
-    else
-      migrate_plan_add "name" "$rel" "customised — kept; it runs the final link below"
+      migrate_plan_add "remove" "$rel" "old finder; scripts/harness takes its place"
+      return
     fi
-  else
-    migrate_plan_add "name" "$rel" "customised — kept; it runs the final link below"
+    for histpath in scripts/harness scripts/h; do
+      if histsha="$(migrate_historic_sha "$HERE" "$histpath" "$target/$rel" "$histcache")"; then
+        migrate_plan_add "remove" "$rel" "old finder from an older starter revision ($histsha); scripts/harness takes its place"
+        return
+      fi
+    done
   fi
+  migrate_plan_add "name" "$rel" "customised — kept; scripts/h is retired, check what it does and remove it by hand"
 }
 
 while IFS= read -r rel; do
@@ -336,8 +354,9 @@ while IFS= read -r rel; do
     fi
     continue
   fi
-  # The old finder path, now a shim: already-migrated trees carry it, and a
-  # pre-rename tree takes it when nothing customised is in the way.
+  # The retired finder path: a known shim or old finder goes (a missing
+  # scripts/harness is written by its own reference-file fate above),
+  # anything unrecognised is named and kept.
   if [ "$rel" = "scripts/h" ]; then
     migrate_classify_shim "$rel"; continue
   fi

@@ -196,7 +196,7 @@ await context.tick()
 assert.equal(nodes.get('pulseLabel').textContent, 'outdated')
 assert.ok(nodes.get('pulse').className.includes('stale'))
 assert.match(nodes.get('pulseTip').innerHTML, /still running old code/)
-assert.match(nodes.get('pulseTip').innerHTML, /scripts\/h dashboard --port 7123/)
+assert.match(nodes.get('pulseTip').innerHTML, /if \[ -e scripts\/harness \]; then scripts\/harness dashboard --port 7123; else scripts\/h dashboard --port 7123; fi/)
 const afterMissing = identityCalls
 assert.equal(afterMissing, 1, 'the missing key fetches the identity once')
 await context.tick()
@@ -221,7 +221,7 @@ assert.equal(identityCalls, 1)
   assert.ok(tip.includes('/tmp/a b'), 'the restart quotes a root with a space')
   assert.ok(tip.includes("'\\''"), 'a single quote is shell-escaped')
   assert.ok(tip.includes("lsof -ti tcp:7123"))
-  assert.ok(tip.includes('scripts/h dashboard --port 7123'))
+  assert.ok(tip.includes('if [ -e scripts/harness ]; then scripts/harness dashboard --port 7123; else scripts/h dashboard --port 7123; fi'))
 }
 // A failing identity still explains, without the command.
 vm.runInContext('_identityTried = false; _identityRoot = null', context)
